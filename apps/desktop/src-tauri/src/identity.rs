@@ -90,6 +90,7 @@ impl Identity {
         Ok(Self { public, private: Zeroizing::new(kp.private) })
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn public_key(&self) -> &[u8; KEY_LEN] {
         &self.public
     }

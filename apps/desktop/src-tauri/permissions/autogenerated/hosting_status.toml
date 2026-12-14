@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-hosting-status"
+description = "Enables the hosting_status command without any pre-configured scope."
+commands.allow = ["hosting_status"]
+
+[[permission]]
+identifier = "deny-hosting-status"
+description = "Denies the hosting_status command without any pre-configured scope."
+commands.deny = ["hosting_status"]

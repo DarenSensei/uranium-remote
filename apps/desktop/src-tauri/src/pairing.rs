@@ -79,8 +79,6 @@ pub struct PairOffer {
     pub peer_fingerprint: String,
     /// 6 digits shown as `123 456`. Never logged.
     pub code: String,
-    #[serde(skip)]
-    pub peer_public: [u8; 32],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,7 +230,6 @@ fn offer(peer_public: [u8; 32], peer_name: String, code: String) -> PairOffer {
         peer_fingerprint: crate::identity::fingerprint_for(&peer_public),
         peer_name,
         code,
-        peer_public,
     }
 }
 

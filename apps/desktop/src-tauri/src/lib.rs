@@ -1,10 +1,13 @@
 //! Uranium Remote desktop app.
 //!
 //! Sprint 1: app shell, local settings and logging.
-//! Sprint 2 (in progress): device identity protected with DPAPI, trusted devices and
-//! LAN pairing. Screen capture and input control are not wired into the app yet.
+//! Sprint 2: device identity protected with DPAPI, trusted devices, LAN hosting,
+//! discovery and pairing ("pair once"). Screen capture and input control are not
+//! wired into the app yet (Sprint 3).
 
+mod audit;
 mod identity;
+mod lan;
 mod logging;
 mod pairing;
 mod redact;
@@ -13,13 +16,17 @@ mod settings;
 mod trust;
 
 use std::path::PathBuf;
-use std::sync::Mutex;
-use tauri::Manager;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::{Emitter, Manager};
 
 struct AppState {
-    settings: Mutex<settings::Settings>,
+    settings: Arc<Mutex<settings::Settings>>,
     settings_path: PathBuf,
-    identity: identity::Identity,
+    identity: Arc<identity::Identity>,
+    trust: Arc<Mutex<trust::TrustStore>>,
+    audit: Arc<audit::AuditLog>,
+    lan: Arc<lan::Lan>,
 }
 
 /// Held for the app's lifetime so buffered log lines are flushed on exit.
@@ -66,6 +73,69 @@ fn device_identity(state: tauri::State<'_, AppState>) -> identity::PublicIdentit
     state.identity.public_info()
 }
 
+#[tauri::command]
+fn hosting_status(state: tauri::State<'_, AppState>) -> lan::HostingStatus {
+    state.lan.status()
+}
+
+#[tauri::command]
+fn set_hosting(enabled: bool, state: tauri::State<'_, AppState>) -> Result<lan::HostingStatus, String> {
+    if enabled { state.lan.start_hosting(lan::DEFAULT_PORT) } else { Ok(state.lan.stop_hosting()) }
+}
+
+#[tauri::command]
+async fn discover_hosts(state: tauri::State<'_, AppState>) -> Result<Vec<lan::DiscoveredHost>, String> {
+    let lan = state.lan.clone();
+    tauri::async_runtime::spawn_blocking(move || lan.discover(Duration::from_secs(3)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn pair_with_host(address: String, state: tauri::State<'_, AppState>) -> Result<lan::PairResult, String> {
+    let addr = lan::parse_address(&address)?;
+    let lan = state.lan.clone();
+    tauri::async_runtime::spawn_blocking(move || lan.pair_with(addr))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// The person's answer to a pairing request (host) or code check (controller).
+#[tauri::command]
+fn answer_pairing(request_id: u64, approve: bool, state: tauri::State<'_, AppState>) -> bool {
+    state.lan.pending.answer(request_id, approve)
+}
+
+#[tauri::command]
+fn list_trusted(state: tauri::State<'_, AppState>) -> Vec<trust::TrustedDevice> {
+    state.trust.lock().expect("trust lock").list().to_vec()
+}
+
+#[tauri::command]
+fn remove_trusted(device_id: String, state: tauri::State<'_, AppState>, app: tauri::AppHandle) -> Result<(), String> {
+    let removed = state.trust.lock().expect("trust lock").remove(&device_id).map_err(|e| {
+        tracing::error!(error = %e, "could not remove trusted device");
+        "The device could not be removed. Details are in the app log.".to_string()
+    })?;
+    if let Some(d) = removed {
+        state.audit.record(
+            audit::Event::DeviceRemoved,
+            audit::Peer { device_id: Some(&d.device_id), name: Some(&d.name), address: None },
+            None,
+        );
+        let _ = app.emit("trusted-changed", serde_json::Value::Null);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn test_connection(device_id: String, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let lan = state.lan.clone();
+    tauri::async_runtime::spawn_blocking(move || lan.test_connection(&device_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// Developer builds only: `URANIUM_PROFILE=<name>` keeps a separate data folder so two
 /// copies of the app can pair with each other on one PC. Release builds ignore it.
 fn profile_dir(base: PathBuf) -> PathBuf {
@@ -100,6 +170,7 @@ pub fn run() {
             if let Some(warning) = &loaded.warning {
                 tracing::warn!(%warning, "using default settings");
             }
+            let settings = Arc::new(Mutex::new(loaded.settings));
 
             let id = identity::load_or_create(&data_dir.join(identity::FILE_NAME)).map_err(|e| {
                 tracing::error!(error = %e, "device identity unavailable");
@@ -109,17 +180,52 @@ pub fn run() {
                 tracing::warn!(%warning, "device identity replaced");
             }
             tracing::info!(device_id = %id.identity.device_id(), created = id.created, "device identity ready");
+            let identity = Arc::new(id.identity);
 
-            app.manage(AppState {
-                settings: Mutex::new(loaded.settings),
-                settings_path,
-                identity: id.identity,
+            let (store, warning) = trust::TrustStore::load(&data_dir.join(trust::FILE_NAME));
+            if let Some(warning) = warning {
+                tracing::warn!(%warning, "trusted devices reset");
+            }
+            let trust = Arc::new(Mutex::new(store));
+            let audit = Arc::new(audit::AuditLog::new(&data_dir));
+
+            let handle = app.handle().clone();
+            let notify: lan::Notify = Arc::new(move |event, payload| {
+                if event == "pairing-request" {
+                    // A pairing request must be seen: bring the window forward.
+                    if let Some(w) = handle.get_webview_window("main") {
+                        let _ = w.unminimize();
+                        let _ = w.show();
+                        let _ = w.set_focus();
+                    }
+                }
+                let _ = handle.emit(event, payload);
             });
+            let name_settings = settings.clone();
+            let name: lan::NameFn = Arc::new(move || {
+                trust::clean_name(&name_settings.lock().expect("settings lock").device_display_name)
+            });
+            let lan = Arc::new(lan::Lan::new(identity.clone(), trust.clone(), audit.clone(), notify, name));
+
+            app.manage(AppState { settings, settings_path, identity, trust, audit, lan });
 
             tracing::info!(version = %app.package_info().version, "Uranium Remote started");
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![app_info, get_settings, save_settings, device_identity])
+        .invoke_handler(tauri::generate_handler![
+            app_info,
+            get_settings,
+            save_settings,
+            device_identity,
+            hosting_status,
+            set_hosting,
+            discover_hosts,
+            pair_with_host,
+            answer_pairing,
+            list_trusted,
+            remove_trusted,
+            test_connection
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Uranium Remote");
 }

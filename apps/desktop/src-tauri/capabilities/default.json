@@ -1,12 +1,22 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Minimal permissions for the main window: read app info, read and save local settings, read the public device identity. Nothing else.",
+  "description": "Permissions for the main window: app info, local settings, the public device identity, LAN hosting and pairing, trusted devices, and listening for app events. Nothing else.",
   "windows": ["main"],
   "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
     "allow-app-info",
     "allow-get-settings",
     "allow-save-settings",
-    "allow-device-identity"
+    "allow-device-identity",
+    "allow-hosting-status",
+    "allow-set-hosting",
+    "allow-discover-hosts",
+    "allow-pair-with-host",
+    "allow-answer-pairing",
+    "allow-list-trusted",
+    "allow-remove-trusted",
+    "allow-test-connection"
   ]
 }

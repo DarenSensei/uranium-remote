@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-remove-trusted"
+description = "Enables the remove_trusted command without any pre-configured scope."
+commands.allow = ["remove_trusted"]
+
+[[permission]]
+identifier = "deny-remove-trusted"
+description = "Denies the remove_trusted command without any pre-configured scope."
+commands.deny = ["remove_trusted"]

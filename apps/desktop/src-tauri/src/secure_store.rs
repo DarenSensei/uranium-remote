@@ -17,7 +17,8 @@ pub enum SecureStoreError {
     Dpapi(u32),
     /// The input was too large for DPAPI.
     TooLarge,
-    /// DPAPI is only available on Windows.
+    /// DPAPI is only available on Windows. Built only on other platforms.
+    #[cfg_attr(windows, allow(dead_code))]
     Unsupported,
 }
 
