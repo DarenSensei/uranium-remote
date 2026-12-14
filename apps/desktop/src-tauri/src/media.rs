@@ -6,6 +6,9 @@
 //! - Converts BGRA to NV12 and encodes with the Windows built-in H.264 encoder
 //!   (Baseline profile, low latency). No third-party codec is shipped.
 //! - Caps the rate at 60 fps. Frames are only produced when the screen changes.
+//! - With WGC, conversion runs on the capture thread (split across up to 4 cores) and
+//!   encoding on its own thread, so the two overlap. If the encoder is still busy, a
+//!   frame is skipped rather than queued, so delay does not build up.
 //! - Frames are only kept in memory long enough to encode and send. Nothing is saved.
 
 #![cfg(windows)]
@@ -13,7 +16,7 @@
 use std::mem::ManuallyDrop;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Receiver, Sender, SyncSender, TrySendError, sync_channel};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Media::MediaFoundation::*;
@@ -140,29 +143,60 @@ impl Encoder {
 }
 
 /// BGRA (no row padding) to NV12. `w` and `h` must be even.
+#[cfg(test)]
 pub fn bgra_to_nv12(src: &[u8], w: usize, h: usize, dst: &mut [u8]) {
-    let (yp, uv) = dst.split_at_mut(w * h);
-    for y in 0..h {
-        let row = &src[y * w * 4..(y + 1) * w * 4];
-        for x in 0..w {
-            let p = x * 4;
-            let (b, g, r) = (row[p] as i32, row[p + 1] as i32, row[p + 2] as i32);
-            yp[y * w + x] = (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8;
-            if y % 2 == 0 && x % 2 == 0 {
-                let i = (y / 2) * w + x;
-                uv[i] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128) as u8;
-                uv[i + 1] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128) as u8;
-            }
+    bgra_to_nv12_strided(src, w, w, h, dst);
+}
+
+#[inline(always)]
+fn luma(b: i32, g: i32, r: i32) -> u8 {
+    (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8
+}
+
+/// Converts row pairs `rows` (in units of 2 source rows) of a BGRA image.
+fn nv12_rows(src: &[u8], src_w: usize, w: usize, y_out: &mut [u8], uv_out: &mut [u8], first_pair: usize) {
+    let pairs = uv_out.len() / w;
+    for p in 0..pairs {
+        let sy = (first_pair + p) * 2;
+        let r0 = &src[sy * src_w * 4..sy * src_w * 4 + w * 4];
+        let r1 = &src[(sy + 1) * src_w * 4..(sy + 1) * src_w * 4 + w * 4];
+        let (y0, y1) = y_out[p * 2 * w..(p * 2 + 2) * w].split_at_mut(w);
+        let uv = &mut uv_out[p * w..(p + 1) * w];
+        for x in (0..w).step_by(2) {
+            let i = x * 4;
+            let (b00, g00, r00) = (r0[i] as i32, r0[i + 1] as i32, r0[i + 2] as i32);
+            let (b01, g01, r01) = (r0[i + 4] as i32, r0[i + 5] as i32, r0[i + 6] as i32);
+            let (b10, g10, r10) = (r1[i] as i32, r1[i + 1] as i32, r1[i + 2] as i32);
+            let (b11, g11, r11) = (r1[i + 4] as i32, r1[i + 5] as i32, r1[i + 6] as i32);
+            y0[x] = luma(b00, g00, r00);
+            y0[x + 1] = luma(b01, g01, r01);
+            y1[x] = luma(b10, g10, r10);
+            y1[x + 1] = luma(b11, g11, r11);
+            let b = (b00 + b01 + b10 + b11 + 2) >> 2;
+            let g = (g00 + g01 + g10 + g11 + 2) >> 2;
+            let r = (r00 + r01 + r10 + r11 + 2) >> 2;
+            uv[x] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128) as u8;
+            uv[x + 1] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128) as u8;
         }
     }
 }
 
-/// Copies the even-sized top-left area of a `src_w`-wide BGRA image.
-fn crop_even(src: &[u8], src_w: usize, w: usize, h: usize, dst: &mut Vec<u8>) {
-    dst.clear();
-    for y in 0..h {
-        dst.extend_from_slice(&src[y * src_w * 4..y * src_w * 4 + w * 4]);
+/// BGRA rows `src_w` pixels wide to NV12 of the even-sized top-left `w` x `h` area.
+/// Chroma is the average of each 2x2 block. Work is split across up to 4 threads.
+pub fn bgra_to_nv12_strided(src: &[u8], src_w: usize, w: usize, h: usize, dst: &mut [u8]) {
+    let (yp, uv) = dst.split_at_mut(w * h);
+    let pairs = h / 2;
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 4);
+    if threads == 1 || pairs < 64 {
+        nv12_rows(src, src_w, w, yp, uv, 0);
+        return;
     }
+    let per = pairs.div_ceil(threads);
+    std::thread::scope(|s| {
+        for (i, (yc, uvc)) in yp.chunks_mut(per * 2 * w).zip(uv.chunks_mut(per * w)).enumerate() {
+            s.spawn(move || nv12_rows(src, src_w, w, yc, uvc, i * per));
+        }
+    });
 }
 
 /// Runs until `stop` is set or `tx` is closed. `keyframe` is set by the network side
@@ -194,16 +228,86 @@ struct WgcFlags {
     keyframe: Arc<AtomicBool>,
 }
 
+/// One converted frame on its way from the capture thread to the encoder thread.
+struct RawFrame {
+    captured_at: Instant,
+    w: usize,
+    h: usize,
+    nv12: Vec<u8>,
+}
+
+/// Capture-side counters for the 10-second log line.
+struct CaptureStats {
+    since: Instant,
+    arrived: u64,
+    taken: u64,
+    dropped: u64,
+    map_ms: f64,
+    convert_ms: f64,
+}
+
+impl CaptureStats {
+    fn new() -> Self {
+        Self { since: Instant::now(), arrived: 0, taken: 0, dropped: 0, map_ms: 0.0, convert_ms: 0.0 }
+    }
+}
+
+/// Encodes frames from `rx` on its own thread, so capture and encoding overlap.
+/// Ends when the capture side hangs up or the network side stops listening.
+fn encode_loop(rx: Receiver<RawFrame>, tx: Sender<EncodedFrame>, keyframe: Arc<AtomicBool>) {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    let mut encoder: Option<(Encoder, usize, usize)> = None;
+    let mut window = (Instant::now(), 0u64, 0f64);
+    while let Ok(f) = rx.recv() {
+        if encoder.as_ref().is_none_or(|(_, ew, eh)| (*ew, *eh) != (f.w, f.h)) {
+            match Encoder::new(f.w, f.h) {
+                Ok(e) => encoder = Some((e, f.w, f.h)),
+                Err(e) => {
+                    tracing::warn!(error = %e, "H.264 encoder could not start");
+                    return;
+                }
+            }
+            tracing::info!(width = f.w, height = f.h, fps = FPS, "screen stream started (WGC)");
+        }
+        let (enc, _, _) = encoder.as_mut().expect("encoder ready");
+        if keyframe.swap(false, Ordering::Relaxed) {
+            enc.force_keyframe();
+        }
+        let t = Instant::now();
+        let data = match enc.encode(&f.nv12) {
+            Ok(d) => d,
+            Err(e) => {
+                tracing::warn!(error = %e, "encode failed");
+                return;
+            }
+        };
+        window.1 += 1;
+        window.2 += t.elapsed().as_secs_f64() * 1000.0;
+        if window.0.elapsed() >= Duration::from_secs(10) {
+            let secs = window.0.elapsed().as_secs_f64();
+            tracing::info!(
+                fps = format!("{:.1}", window.1 as f64 / secs),
+                encode_ms = format!("{:.1}", window.2 / window.1.max(1) as f64),
+                "video sent"
+            );
+            window = (Instant::now(), 0, 0.0);
+        }
+        if !data.is_empty() && tx.send(EncodedFrame { captured_at: f.captured_at, data }).is_err() {
+            return;
+        }
+    }
+}
+
 struct WgcStream {
     flags: WgcFlags,
     scratch: Vec<u8>,
-    cropped: Vec<u8>,
-    nv12: Vec<u8>,
-    encoder: Option<(Encoder, usize, usize)>,
-    last_sent: Instant,
+    to_encoder: Option<SyncSender<RawFrame>>,
+    encoder_thread: Option<std::thread::JoinHandle<()>>,
+    next_due: Instant,
     frames: u64,
-    total_ms: f64,
-    window: (Instant, u64, f64),
+    stats: CaptureStats,
 }
 
 impl GraphicsCaptureApiHandler for WgcStream {
@@ -211,16 +315,22 @@ impl GraphicsCaptureApiHandler for WgcStream {
     type Error = String;
 
     fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
+        // Room for one frame in flight: if the encoder is still busy, the newest frame
+        // replaces nothing and is simply skipped, so latency never builds up.
+        let (to_encoder, rx) = sync_channel::<RawFrame>(1);
+        let (tx, keyframe) = (ctx.flags.tx.clone(), ctx.flags.keyframe.clone());
+        let encoder_thread = std::thread::Builder::new()
+            .name("uranium-encode".into())
+            .spawn(move || encode_loop(rx, tx, keyframe))
+            .map_err(|e| format!("encoder thread: {e}"))?;
         Ok(Self {
             flags: ctx.flags,
             scratch: Vec::new(),
-            cropped: Vec::new(),
-            nv12: Vec::new(),
-            encoder: None,
-            last_sent: Instant::now() - Duration::from_secs(1),
+            to_encoder: Some(to_encoder),
+            encoder_thread: Some(encoder_thread),
+            next_due: Instant::now(),
             frames: 0,
-            total_ms: 0.0,
-            window: (Instant::now(), 0, 0.0),
+            stats: CaptureStats::new(),
         })
     }
 
@@ -229,50 +339,72 @@ impl GraphicsCaptureApiHandler for WgcStream {
             control.stop();
             return Ok(());
         }
-        if self.last_sent.elapsed() < Duration::from_micros(1_000_000 / FPS as u64 - 1500) {
+        self.stats.arrived += 1;
+        // Pace against a fixed 60 fps schedule (not against when the last encode finished),
+        // with 3 ms of slack for timing jitter on a 60 Hz display.
+        let now = Instant::now();
+        let period = Duration::from_micros(1_000_000 / FPS as u64);
+        if now + Duration::from_millis(3) < self.next_due {
             return Ok(());
         }
-        let t = Instant::now();
+        self.next_due = if now > self.next_due + period { now + period } else { self.next_due + period };
+
+        let t = now;
         let buf = frame.buffer().map_err(|e| format!("frame: {e}"))?;
         let (src_w, src_h) = (buf.width() as usize, buf.height() as usize);
         let (w, h) = (src_w & !1, src_h & !1);
         let bytes = buf.as_nopadding_buffer(&mut self.scratch);
-        crop_even(bytes, src_w, w, h, &mut self.cropped);
-        if self.encoder.as_ref().is_none_or(|(_, ew, eh)| (*ew, *eh) != (w, h)) {
-            self.encoder = Some((Encoder::new(w, h).map_err(|e| format!("H.264 encoder: {e}"))?, w, h));
-            self.nv12 = vec![0u8; w * h * 3 / 2];
-            tracing::info!(width = w, height = h, fps = FPS, "screen stream started (WGC)");
+        let mapped = Instant::now();
+        let mut nv12 = vec![0u8; w * h * 3 / 2];
+        bgra_to_nv12_strided(bytes, src_w, w, h, &mut nv12);
+        let done = Instant::now();
+        self.stats.taken += 1;
+        self.stats.map_ms += (mapped - t).as_secs_f64() * 1000.0;
+        self.stats.convert_ms += (done - mapped).as_secs_f64() * 1000.0;
+
+        let Some(to_encoder) = &self.to_encoder else { return Ok(()) };
+        match to_encoder.try_send(RawFrame { captured_at: t, w, h, nv12 }) {
+            Ok(()) => self.frames += 1,
+            Err(TrySendError::Full(_)) => self.stats.dropped += 1,
+            Err(TrySendError::Disconnected(_)) => {
+                control.stop();
+                return Ok(());
+            }
         }
-        bgra_to_nv12(&self.cropped, w, h, &mut self.nv12);
-        let (enc, _, _) = self.encoder.as_mut().expect("encoder ready");
-        if self.flags.keyframe.swap(false, Ordering::Relaxed) {
-            enc.force_keyframe();
-        }
-        let data = enc.encode(&self.nv12).map_err(|e| format!("encode: {e}"))?;
-        self.last_sent = Instant::now();
-        self.frames += 1;
-        self.total_ms += t.elapsed().as_secs_f64() * 1000.0;
-        let ms = t.elapsed().as_secs_f64() * 1000.0;
-        self.window.1 += 1;
-        self.window.2 += ms;
-        if self.window.0.elapsed() >= Duration::from_secs(10) {
-            let secs = self.window.0.elapsed().as_secs_f64();
+
+        if self.stats.since.elapsed() >= Duration::from_secs(10) {
+            let s = &self.stats;
+            let secs = s.since.elapsed().as_secs_f64();
+            let n = s.taken.max(1) as f64;
             tracing::info!(
-                fps = format!("{:.1}", self.window.1 as f64 / secs),
-                convert_encode_ms = format!("{:.1}", self.window.2 / self.window.1.max(1) as f64),
-                "video sent"
+                screen_updates = format!("{:.1}", s.arrived as f64 / secs),
+                captured = format!("{:.1}", s.taken as f64 / secs),
+                busy_skipped = s.dropped,
+                copy_ms = format!("{:.1}", s.map_ms / n),
+                convert_ms = format!("{:.1}", s.convert_ms / n),
+                "capture"
             );
-            self.window = (Instant::now(), 0, 0.0);
-        }
-        if !data.is_empty() && self.flags.tx.send(EncodedFrame { captured_at: t, data }).is_err() {
-            control.stop();
+            self.stats = CaptureStats::new();
         }
         Ok(())
     }
 
     fn on_closed(&mut self) -> Result<(), Self::Error> {
+        self.to_encoder = None;
+        if let Some(h) = self.encoder_thread.take() {
+            let _ = h.join();
+        }
         tracing::info!(frames = self.frames, "screen stream stopped (WGC)");
         Ok(())
+    }
+}
+
+impl Drop for WgcStream {
+    fn drop(&mut self) {
+        self.to_encoder = None;
+        if let Some(h) = self.encoder_thread.take() {
+            let _ = h.join();
+        }
     }
 }
 
@@ -296,7 +428,6 @@ fn run_dxgi(tx: Sender<EncodedFrame>, stop: &AtomicBool, keyframe: &AtomicBool) 
     let mut dup = DxgiDuplicationApi::new_options(monitor, &[DxgiDuplicationFormat::Bgra8])
         .map_err(|e| format!("screen capture unavailable: {e}"))?;
     let mut scratch = Vec::new();
-    let mut cropped = Vec::new();
     let mut encoder: Option<Encoder> = None;
     let mut nv12 = Vec::new();
     let min_gap = Duration::from_millis(1000 / FPS as u64 - 2);
@@ -314,13 +445,12 @@ fn run_dxgi(tx: Sender<EncodedFrame>, stop: &AtomicBool, keyframe: &AtomicBool) 
                 let (w, h) = (src_w & !1, src_h & !1);
                 let bytes = buf.as_nopadding_buffer(&mut scratch);
                 let t = Instant::now();
-                crop_even(bytes, src_w, w, h, &mut cropped);
                 if encoder.is_none() {
                     encoder = Some(Encoder::new(w, h).map_err(|e| format!("H.264 encoder: {e}"))?);
                     nv12 = vec![0u8; w * h * 3 / 2];
                     tracing::info!(width = w, height = h, "screen stream started");
                 }
-                bgra_to_nv12(&cropped, w, h, &mut nv12);
+                bgra_to_nv12_strided(bytes, src_w, w, h, &mut nv12);
                 Some(t)
             }
             Err(DxgiError::Timeout) => {
@@ -374,11 +504,27 @@ mod tests {
     }
 
     #[test]
-    fn crop_keeps_rows_aligned() {
-        let src: Vec<u8> = (0..(3 * 2 * 4) as u8).collect(); // 3x2 image
-        let mut out = Vec::new();
-        crop_even(&src, 3, 2, 2, &mut out);
-        assert_eq!(out.len(), 2 * 2 * 4);
-        assert_eq!(&out[8..12], &src[12..16]);
+    fn strided_convert_ignores_odd_column_and_averages_chroma() {
+        // 3x2 source: the third column is red and must be ignored for a 2x2 output.
+        let mut src = vec![0u8; 3 * 2 * 4];
+        for y in 0..2 {
+            src[(y * 3 + 2) * 4 + 2] = 255;
+        }
+        let mut dst = vec![0u8; 2 * 2 * 3 / 2];
+        bgra_to_nv12_strided(&src, 3, 2, 2, &mut dst);
+        assert_eq!(&dst[..4], &[16, 16, 16, 16]);
+        assert_eq!(&dst[4..], &[128, 128]);
+    }
+
+    #[test]
+    fn threaded_convert_matches_single_thread() {
+        let (w, h) = (640, 360);
+        let src: Vec<u8> = (0..w * h * 4).map(|i| (i * 7 % 251) as u8).collect();
+        let mut a = vec![0u8; w * h * 3 / 2];
+        let mut b = vec![0u8; w * h * 3 / 2];
+        bgra_to_nv12_strided(&src, w, w, h, &mut a);
+        let (yp, uv) = b.split_at_mut(w * h);
+        nv12_rows(&src, w, w, yp, uv, 0);
+        assert_eq!(a, b);
     }
 }
