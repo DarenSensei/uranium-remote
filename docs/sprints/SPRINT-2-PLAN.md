@@ -1,6 +1,6 @@
 # Sprint 2 Plan: Device identity and LAN pairing
 
-- **Status:** In progress (started 2026-12-14)
+- **Status:** Complete (2026-12-14). See SPRINT-2-REPORT.md.
 - **Inputs:** ADR-002 accepted (media stack locked); D8 answered by the Product Owner on 2026-12-14: **customers pair once**.
 - **Out of scope this sprint:** screen streaming inside the app, input control inside the app, Internet/NAT traversal, unattended access.
 
