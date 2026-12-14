@@ -7,11 +7,17 @@
 
 mod audit;
 mod identity;
+mod input;
 mod lan;
 mod logging;
+#[cfg(windows)]
+mod media;
 mod pairing;
 mod redact;
+#[cfg(windows)]
+mod rtc;
 mod secure_store;
+mod session;
 mod settings;
 mod trust;
 
@@ -27,6 +33,7 @@ struct AppState {
     trust: Arc<Mutex<trust::TrustStore>>,
     audit: Arc<audit::AuditLog>,
     lan: Arc<lan::Lan>,
+    sessions: Arc<session::Sessions>,
 }
 
 /// Held for the app's lifetime so buffered log lines are flushed on exit.
@@ -135,6 +142,46 @@ async fn test_connection(device_id: String, state: tauri::State<'_, AppState>) -
         .map_err(|e| e.to_string())?
 }
 
+/// Controller: asks a paired host for a session. Resolves when the person there decides.
+#[tauri::command]
+async fn start_session(
+    device_id: String,
+    control: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<session::SessionInfo, String> {
+    let (lan, sessions) = (state.lan.clone(), state.sessions.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let ch = lan.connect_paired(&device_id)?;
+        sessions.controller_start(ch, control)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Controller: the viewer's WebRTC offer; returns the host's answer.
+#[tauri::command]
+async fn viewer_offer(sdp: String, state: tauri::State<'_, AppState>) -> Result<String, String> {
+    let sessions = state.sessions.clone();
+    tauri::async_runtime::spawn_blocking(move || sessions.controller_offer(sdp))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn viewer_input(events: Vec<input::InputEvent>, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    state.sessions.controller_input(events)
+}
+
+#[tauri::command]
+fn end_session(state: tauri::State<'_, AppState>) {
+    state.sessions.end("ended by user");
+}
+
+#[tauri::command]
+fn session_status(state: tauri::State<'_, AppState>) -> Option<session::SessionInfo> {
+    state.sessions.status()
+}
+
 /// Developer builds only: `URANIUM_PROFILE=<name>` keeps a separate data folder so two
 /// copies of the app can pair with each other on one PC. Release builds ignore it.
 fn profile_dir(base: PathBuf) -> PathBuf {
@@ -160,6 +207,8 @@ pub fn run() {
             let log_dir = profile_dir(app.path().app_log_dir()?);
             let guard = logging::init(&log_dir)?;
             app.manage(LogGuard(guard));
+            #[cfg(windows)]
+            str0m::crypto::from_feature_flags().install_process_default();
 
             let config_dir = profile_dir(app.path().app_config_dir()?);
             let data_dir = profile_dir(app.path().app_local_data_dir()?);
@@ -194,7 +243,7 @@ pub fn run() {
                     Ok(()) => tracing::debug!(event, "ui event sent"),
                     Err(e) => tracing::error!(error = %e, event, "could not send ui event"),
                 }
-                if event == "pairing-request" {
+                if event == "pairing-request" || event == "session-request" {
                     // A pairing request must be seen: bring the window forward. Done on
                     // its own thread so window calls can never hold up the protocol.
                     let h = handle.clone();
@@ -211,9 +260,20 @@ pub fn run() {
             let name: lan::NameFn = Arc::new(move || {
                 trust::clean_name(&name_settings.lock().expect("settings lock").device_display_name)
             });
-            let lan = Arc::new(lan::Lan::new(identity.clone(), trust.clone(), audit.clone(), notify, name));
+            let pending = Arc::new(lan::Pending::default());
+            let sessions =
+                Arc::new(session::Sessions::new(trust.clone(), audit.clone(), notify.clone(), pending.clone()));
+            let lan = Arc::new(lan::Lan::new(
+                identity.clone(),
+                trust.clone(),
+                audit.clone(),
+                notify,
+                name,
+                pending,
+                sessions.clone(),
+            ));
 
-            app.manage(AppState { settings, settings_path, identity, trust, audit, lan });
+            app.manage(AppState { settings, settings_path, identity, trust, audit, lan, sessions });
 
             tracing::info!(version = %app.package_info().version, "Uranium Remote started");
             Ok(())
@@ -230,7 +290,12 @@ pub fn run() {
             answer_pairing,
             list_trusted,
             remove_trusted,
-            test_connection
+            test_connection,
+            start_session,
+            viewer_offer,
+            viewer_input,
+            end_session,
+            session_status
         ])
         .run(tauri::generate_context!())
         .expect("error while running Uranium Remote");

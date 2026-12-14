@@ -17,6 +17,11 @@
     "allow-answer-pairing",
     "allow-list-trusted",
     "allow-remove-trusted",
-    "allow-test-connection"
+    "allow-test-connection",
+    "allow-start-session",
+    "allow-viewer-offer",
+    "allow-viewer-input",
+    "allow-end-session",
+    "allow-session-status"
   ]
 }

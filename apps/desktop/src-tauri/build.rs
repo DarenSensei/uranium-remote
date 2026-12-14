@@ -15,6 +15,11 @@ fn main() {
             "list_trusted",
             "remove_trusted",
             "test_connection",
+            "start_session",
+            "viewer_offer",
+            "viewer_input",
+            "end_session",
+            "session_status",
         ])),
     )
     .expect("failed to run tauri build script");

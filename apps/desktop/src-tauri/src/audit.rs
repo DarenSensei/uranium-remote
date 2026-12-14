@@ -28,6 +28,10 @@ pub enum Event {
     DeviceRemoved,
     TrustedConnectionAccepted,
     UntrustedConnectionRefused,
+    SessionRequested,
+    SessionDenied,
+    SessionStarted,
+    SessionEnded,
 }
 
 #[derive(Serialize)]

@@ -9,7 +9,8 @@
 
 use crate::audit::{AuditLog, Event, Peer, now_secs};
 use crate::identity::{Identity, device_id_for};
-use crate::pairing::{self, Mode, PairOffer, PairOutcome, PairingError};
+use crate::pairing::{self, Channel, Mode, PairOutcome, PairingError};
+use crate::session::Sessions;
 use crate::trust::{PeerRole, TrustStore};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -64,7 +65,7 @@ pub struct Pending {
 
 impl Pending {
     /// Shows `offer` through `event` and blocks until answered or timed out (= no).
-    fn ask(&self, notify: &Notify, event: &str, offer: &PairOffer) -> bool {
+    pub fn ask<T: Serialize>(&self, notify: &Notify, event: &str, offer: &T) -> bool {
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = mpsc::channel();
         self.waiting.lock().expect("pending lock").insert(id, tx);
@@ -105,6 +106,7 @@ pub struct Lan {
     notify: Notify,
     name: NameFn,
     pub pending: Arc<Pending>,
+    sessions: Arc<Sessions>,
     hosting: Mutex<Option<Hosting>>,
     pairing_busy: Arc<AtomicBool>,
 }
@@ -162,6 +164,8 @@ impl Lan {
         audit: Arc<AuditLog>,
         notify: Notify,
         name: NameFn,
+        pending: Arc<Pending>,
+        sessions: Arc<Sessions>,
     ) -> Self {
         Self {
             identity,
@@ -169,7 +173,8 @@ impl Lan {
             audit,
             notify,
             name,
-            pending: Arc::new(Pending::default()),
+            pending,
+            sessions,
             hosting: Mutex::new(None),
             pairing_busy: Arc::new(AtomicBool::new(false)),
         }
@@ -256,6 +261,7 @@ impl Lan {
             name: self.name.clone(),
             pending: self.pending.clone(),
             busy: self.pairing_busy.clone(),
+            sessions: self.sessions.clone(),
         };
         thread::spawn(move || {
             while !stop.load(Ordering::SeqCst) {
@@ -384,6 +390,11 @@ impl Lan {
 
     /// Controller side: confirm a paired host still accepts this device, without a code.
     pub fn test_connection(&self, device_id: &str) -> Result<(), String> {
+        self.connect_paired(device_id).map(|_| ())
+    }
+
+    /// Opens a trusted channel to a paired host and waits for its ready message.
+    pub fn connect_paired(&self, device_id: &str) -> Result<Channel<TcpStream>, String> {
         let (key, addr) = {
             let trust = self.trust.lock().expect("trust lock");
             let d = trust
@@ -415,7 +426,7 @@ impl Lan {
         if hello != HOST_HELLO {
             return Err("Unexpected reply from the host.".into());
         }
-        Ok(())
+        Ok(ch)
     }
 }
 
@@ -483,6 +494,7 @@ struct HostCtx {
     name: NameFn,
     pending: Arc<Pending>,
     busy: Arc<AtomicBool>,
+    sessions: Arc<Sessions>,
 }
 
 impl HostCtx {
@@ -524,9 +536,12 @@ impl HostCtx {
                         self.audit.record(
                             Event::TrustedConnectionAccepted,
                             Peer { device_id: Some(&id), address: Some(&addr_s), ..Default::default() },
-                            Some("connection check only; sessions arrive in Sprint 3"),
+                            None,
                         );
-                        let _ = ch.send(HOST_HELLO);
+                        if ch.send(HOST_HELLO).is_ok() {
+                            let ip = ch.local_ip().unwrap_or(addr.ip());
+                            self.sessions.host_accept(ch, ip);
+                        }
                     }
                     Err(PairingError::Untrusted) => self.audit.record(
                         Event::UntrustedConnectionRefused,
@@ -560,7 +575,7 @@ mod tests {
         let slot: Arc<Mutex<Option<Arc<Pending>>>> = Arc::new(Mutex::new(None));
         let slot2 = slot.clone();
         let notify: Notify = Arc::new(move |event, payload| {
-            if event == "pairing-request" || event == "pairing-code" {
+            if event == "pairing-request" || event == "pairing-code" || event == "session-request" {
                 let id = payload["requestId"].as_u64().unwrap();
                 let pending = slot2.lock().unwrap().clone().unwrap();
                 thread::spawn(move || {
@@ -569,7 +584,9 @@ mod tests {
                 });
             }
         });
-        let lan = Arc::new(Lan::new(identity, trust.clone(), audit, notify, Arc::new(move || name.to_string())));
+        let pending = Arc::new(Pending::default());
+        let sessions = Arc::new(Sessions::new(trust.clone(), audit.clone(), notify.clone(), pending.clone()));
+        let lan = Arc::new(Lan::new(identity, trust.clone(), audit, notify, Arc::new(move || name.to_string()), pending, sessions));
         *slot.lock().unwrap() = Some(lan.pending.clone());
         Side { lan, trust, _dir: dir }
     }

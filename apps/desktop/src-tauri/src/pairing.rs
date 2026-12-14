@@ -186,6 +186,68 @@ impl<S: Read + Write> Channel<S> {
     }
 }
 
+/// Receiving half of a split channel. Use from one thread.
+pub struct ChannelReader {
+    stream: std::net::TcpStream,
+    noise: std::sync::Arc<std::sync::Mutex<snow::TransportState>>,
+}
+
+/// Sending half of a split channel. Wrap in a mutex to share between threads.
+pub struct ChannelWriter {
+    stream: std::net::TcpStream,
+    noise: std::sync::Arc<std::sync::Mutex<snow::TransportState>>,
+}
+
+impl Channel<std::net::TcpStream> {
+    /// The local address this connection arrived on (the LAN interface to use for media).
+    pub fn local_ip(&self) -> Option<std::net::IpAddr> {
+        self.stream.local_addr().ok().map(|a| a.ip())
+    }
+
+    /// Splits the channel so one thread can wait for messages while others send.
+    pub fn split(self) -> io::Result<(ChannelReader, ChannelWriter)> {
+        let noise = std::sync::Arc::new(std::sync::Mutex::new(self.noise));
+        let write_stream = self.stream.try_clone()?;
+        Ok((
+            ChannelReader { stream: self.stream, noise: noise.clone() },
+            ChannelWriter { stream: write_stream, noise },
+        ))
+    }
+}
+
+impl ChannelReader {
+    pub fn recv(&mut self) -> Result<Vec<u8>, PairingError> {
+        let frame = read_frame(&mut self.stream)?;
+        let mut buf = vec![0u8; frame.len()];
+        let n = self.noise.lock().expect("noise lock").read_message(&frame, &mut buf)?;
+        buf.truncate(n);
+        Ok(buf)
+    }
+
+    pub fn set_read_timeout(&self, d: Option<std::time::Duration>) -> io::Result<()> {
+        self.stream.set_read_timeout(d)
+    }
+}
+
+impl ChannelWriter {
+    pub fn send(&mut self, plaintext: &[u8]) -> Result<(), PairingError> {
+        if plaintext.len() > MAX_PLAINTEXT {
+            return Err(PairingError::Protocol("message too large"));
+        }
+        let mut buf = vec![0u8; MAX_FRAME];
+        // Encrypt and write under one lock so frames go out in nonce order.
+        let mut noise = self.noise.lock().expect("noise lock");
+        let n = noise.write_message(plaintext, &mut buf)?;
+        write_frame(&mut self.stream, &buf[..n])?;
+        Ok(())
+    }
+
+    /// Closes both directions; the reader thread then sees an error and exits.
+    pub fn shutdown(&self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+}
+
 fn key32(k: Option<&[u8]>) -> Result<[u8; 32], PairingError> {
     k.and_then(|k| k.try_into().ok()).ok_or(PairingError::Protocol("missing peer key"))
 }

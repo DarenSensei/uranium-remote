@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-viewer-offer"
+description = "Enables the viewer_offer command without any pre-configured scope."
+commands.allow = ["viewer_offer"]
+
+[[permission]]
+identifier = "deny-viewer-offer"
+description = "Denies the viewer_offer command without any pre-configured scope."
+commands.deny = ["viewer_offer"]
