@@ -3,7 +3,7 @@ fn main() {
     // in capabilities/default.json. Nothing is callable from the UI by default.
     tauri_build::try_build(
         tauri_build::Attributes::new().app_manifest(
-            tauri_build::AppManifest::new().commands(&["app_info", "get_settings", "save_settings"]),
+            tauri_build::AppManifest::new().commands(&["app_info", "get_settings", "save_settings", "device_identity"]),
         ),
     )
     .expect("failed to run tauri build script");

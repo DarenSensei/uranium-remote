@@ -28,3 +28,15 @@ export async function saveSettings(newSettings: Settings): Promise<Settings> {
   }
   return invoke<Settings>("save_settings", { newSettings });
 }
+
+export interface DeviceIdentity {
+  /** 9-digit ID for people to read. An identifier only, never a password. */
+  deviceId: string;
+  /** Short key fingerprint for comparing devices by eye. */
+  fingerprint: string;
+}
+
+export async function getDeviceIdentity(): Promise<DeviceIdentity | null> {
+  if (!inDesktopApp) return null;
+  return invoke<DeviceIdentity>("device_identity");
+}
