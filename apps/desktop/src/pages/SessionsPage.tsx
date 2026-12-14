@@ -7,7 +7,7 @@ export function SessionsPage() {
       <PageHeader title="Sessions" description="History of remote-support sessions on this computer." />
       <EmptyState
         title="No sessions yet"
-        body="When remote sessions are available, every request, approval, rejection and disconnect will be recorded here."
+        body="Start a session from the Devices page. Every request, approval, denial and disconnect is recorded in this PC's audit log; a history view comes in a later release."
       />
     </>
   );

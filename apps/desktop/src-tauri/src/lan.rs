@@ -561,6 +561,7 @@ mod tests {
 
     struct Side {
         lan: Arc<Lan>,
+        sessions: Arc<Sessions>,
         trust: Arc<Mutex<TrustStore>>,
         _dir: tempfile::TempDir,
     }
@@ -586,9 +587,10 @@ mod tests {
         });
         let pending = Arc::new(Pending::default());
         let sessions = Arc::new(Sessions::new(trust.clone(), audit.clone(), notify.clone(), pending.clone()));
+        let sessions_keep = sessions.clone();
         let lan = Arc::new(Lan::new(identity, trust.clone(), audit, notify, Arc::new(move || name.to_string()), pending, sessions));
         *slot.lock().unwrap() = Some(lan.pending.clone());
-        Side { lan, trust, _dir: dir }
+        Side { lan, sessions: sessions_keep, trust, _dir: dir }
     }
 
     fn free_port() -> u16 {
@@ -648,6 +650,53 @@ mod tests {
         assert!(controller.trust.lock().unwrap().list().is_empty());
         assert!(host.trust.lock().unwrap().list().is_empty());
         host.lan.stop_hosting();
+    }
+
+    #[test]
+    fn attended_session_allow_then_end_and_deny() {
+        // View-only, so the test never moves the real mouse.
+        let host = side("Customer PC", true);
+        let controller = side("Technician PC", true);
+        let port = free_port();
+        host.lan.start_on(format!("127.0.0.1:{port}").parse().unwrap(), false).unwrap();
+        controller.lan.pair_with(format!("127.0.0.1:{port}").parse().unwrap(), None).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        let host_id = controller.trust.lock().unwrap().list()[0].device_id.clone();
+
+        let ch = controller.lan.connect_paired(&host_id).unwrap();
+        let info = controller.sessions.controller_start(ch, false).unwrap();
+        assert_eq!(info.role, "controller");
+        assert!(!info.control);
+        thread::sleep(Duration::from_millis(200));
+        let h = host.sessions.status().expect("host sees the session");
+        assert_eq!((h.role, h.peer_name.as_str()), ("host", "Technician PC"));
+
+        // Only one session at a time on the controller.
+        let ch2 = controller.lan.connect_paired(&host_id).unwrap();
+        assert!(controller.sessions.controller_start(ch2, false).is_err());
+
+        controller.sessions.end("test done");
+        thread::sleep(Duration::from_millis(500));
+        assert!(controller.sessions.status().is_none());
+        assert!(host.sessions.status().is_none(), "host ends when the controller ends");
+        host.lan.stop_hosting();
+
+        // A host that says no.
+        let host2 = side("Other PC", false);
+        let port2 = free_port();
+        host2.lan.start_on(format!("127.0.0.1:{port2}").parse().unwrap(), false).unwrap();
+        let ctrl2 = side("Technician PC", true);
+        ctrl2.lan.pair_with(format!("127.0.0.1:{port2}").parse().unwrap(), None).unwrap_err_or_pairing_rejected();
+        host2.lan.stop_hosting();
+    }
+
+    trait RejectedExt {
+        fn unwrap_err_or_pairing_rejected(self);
+    }
+    impl RejectedExt for Result<PairResult, String> {
+        fn unwrap_err_or_pairing_rejected(self) {
+            assert!(matches!(self, Ok(PairResult::Rejected)), "a host answering no rejects pairing too");
+        }
     }
 
     #[test]

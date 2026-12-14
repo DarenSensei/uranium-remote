@@ -15,6 +15,7 @@ import {
   pairWithHost,
   removeTrusted,
   setHosting,
+  startSession,
   testConnection,
   type DiscoveredHost,
   type HostingStatus,
@@ -172,6 +173,20 @@ function PairCard({ onPaired }: { onPaired: () => void }) {
 function TrustedList({ devices, onChanged }: { devices: TrustedDevice[]; onChanged: () => void }) {
   const [confirming, setConfirming] = useState<string | null>(null);
   const [checking, setChecking] = useState<string | null>(null);
+  const [connecting, setConnecting] = useState<string | null>(null);
+
+  const connect = async (d: TrustedDevice, control: boolean) => {
+    setConnecting(d.deviceId);
+    setNotice({ kind: "ok", text: `Waiting for the person at ${d.name} to allow the session…` });
+    try {
+      await startSession(d.deviceId, control);
+      setNotice(null); // the viewer opens on its own
+    } catch (e) {
+      setNotice({ kind: "error", text: errorText(e) });
+    } finally {
+      setConnecting(null);
+    }
+  };
   const [notice, setNotice] = useState<Notice>(null);
 
   const remove = async (d: TrustedDevice) => {
@@ -238,9 +253,17 @@ function TrustedList({ devices, onChanged }: { devices: TrustedDevice[]; onChang
                 ) : (
                   <span className="inline-flex gap-2">
                     {d.role === "host" && (
-                      <Button variant="secondary" onClick={() => check(d)} disabled={checking !== null}>
-                        {checking === d.deviceId ? "Checking…" : "Check connection"}
-                      </Button>
+                      <>
+                        <Button onClick={() => connect(d, true)} disabled={connecting !== null}>
+                          {connecting === d.deviceId ? "Waiting…" : "Connect"}
+                        </Button>
+                        <Button variant="secondary" onClick={() => connect(d, false)} disabled={connecting !== null}>
+                          View only
+                        </Button>
+                        <Button variant="ghost" onClick={() => check(d)} disabled={checking !== null}>
+                          {checking === d.deviceId ? "Checking…" : "Check"}
+                        </Button>
+                      </>
                     )}
                     <Button variant="ghost" onClick={() => setConfirming(d.deviceId)}>Remove</Button>
                   </span>

@@ -137,3 +137,52 @@ export async function onAppEvent<T>(name: string, handler: (payload: T) => void)
 export function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
+
+// ---------- Sprint 3: attended sessions ----------
+
+export interface SessionInfo {
+  /** "host": this PC is being supported. "controller": this PC is giving support. */
+  role: "host" | "controller";
+  peerName: string;
+  peerDeviceId: string;
+  /** False for view-only sessions. */
+  control: boolean;
+}
+
+export interface SessionRequestPrompt {
+  requestId: number;
+  peerName: string;
+  peerDeviceId: string;
+  control: boolean;
+  expiresInSecs: number;
+}
+
+export type InputEvent =
+  | { k: "move"; x: number; y: number }
+  | { k: "button"; button: number; down: boolean }
+  | { k: "wheel"; dx: number; dy: number }
+  | { k: "key"; vk: number; down: boolean }
+  | { k: "text"; text: string };
+
+export async function startSession(deviceId: string, control: boolean): Promise<SessionInfo> {
+  if (!inDesktopApp) desktopOnly();
+  return invoke<SessionInfo>("start_session", { deviceId, control });
+}
+
+export async function viewerOffer(sdp: string): Promise<string> {
+  return invoke<string>("viewer_offer", { sdp });
+}
+
+export async function viewerInput(events: InputEvent[]): Promise<void> {
+  return invoke<void>("viewer_input", { events });
+}
+
+export async function endSession(): Promise<void> {
+  if (!inDesktopApp) return;
+  return invoke<void>("end_session");
+}
+
+export async function getSessionStatus(): Promise<SessionInfo | null> {
+  if (!inDesktopApp) return null;
+  return invoke<SessionInfo | null>("session_status");
+}
