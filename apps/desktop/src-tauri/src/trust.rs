@@ -131,6 +131,16 @@ impl TrustStore {
         Ok(device)
     }
 
+    /// Updates the address hint for a device. Trust is unchanged.
+    pub fn set_last_address(&mut self, device_id: &str, address: &str) -> io::Result<()> {
+        let mut next = self.devices.clone();
+        let Some(d) = next.iter_mut().find(|d| d.device_id == device_id) else { return Ok(()) };
+        d.last_address = Some(address.to_string());
+        self.save(&next)?;
+        self.devices = next;
+        Ok(())
+    }
+
     /// Removes a device by its device ID. Returns the removed record, if any.
     pub fn remove(&mut self, device_id: &str) -> io::Result<Option<TrustedDevice>> {
         let Some(pos) = self.devices.iter().position(|d| d.device_id == device_id) else {

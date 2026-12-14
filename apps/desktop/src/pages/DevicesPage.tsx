@@ -146,7 +146,7 @@ function PairCard({ onPaired }: { onPaired: () => void }) {
         </ul>
       )}
       <form
-        className="mt-4 flex items-end gap-3"
+        className="mt-4 flex items-start gap-3"
         onSubmit={(e) => {
           e.preventDefault();
           if (address.trim()) void pair(address.trim());
@@ -154,14 +154,14 @@ function PairCard({ onPaired }: { onPaired: () => void }) {
       >
         <TextField
           className="w-72"
-          label="Or type its address"
-          hint="Shown on the other PC, for example 192.168.1.20:47821"
+          label="Or type its Device ID or IP address"
+          hint="Shown on the other PC's Dashboard, for example 594 515 446"
           value={address}
           onChange={(e) => setAddress(e.target.value)}
           spellCheck={false}
         />
-        <Button type="submit" disabled={!address.trim() || pairing !== null || !inDesktopApp} className="mb-5">
-          {pairing === address.trim() ? "Waiting for the code…" : "Pair by address"}
+        <Button type="submit" disabled={!address.trim() || pairing !== null || !inDesktopApp} className="mt-6">
+          {pairing === address.trim() ? "Waiting for the code…" : "Pair"}
         </Button>
       </form>
       <NoticeLine notice={notice} />

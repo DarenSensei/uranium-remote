@@ -93,9 +93,8 @@ async fn discover_hosts(state: tauri::State<'_, AppState>) -> Result<Vec<lan::Di
 
 #[tauri::command]
 async fn pair_with_host(address: String, state: tauri::State<'_, AppState>) -> Result<lan::PairResult, String> {
-    let addr = lan::parse_address(&address)?;
     let lan = state.lan.clone();
-    tauri::async_runtime::spawn_blocking(move || lan.pair_with(addr))
+    tauri::async_runtime::spawn_blocking(move || lan.pair_with_target(&address))
         .await
         .map_err(|e| e.to_string())?
 }

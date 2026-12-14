@@ -126,7 +126,21 @@ pub fn parse_address(input: &str) -> Result<SocketAddr, String> {
     }
     s.parse::<IpAddr>()
         .map(|ip| SocketAddr::new(ip, DEFAULT_PORT))
-        .map_err(|_| "Enter an IP address such as 192.168.1.20 or 192.168.1.20:47821.".to_string())
+        .map_err(|_| "Enter a 9-digit Device ID such as 594 515 446, or an IP address such as 192.168.1.20.".to_string())
+}
+
+/// Accepts `594515446`, `594 515 446` or `594-515-446`; returns the 9 digits.
+pub fn normalize_device_id(input: &str) -> Option<String> {
+    let s = input.trim();
+    if !s.chars().all(|c| c.is_ascii_digit() || c == ' ' || c == '-') {
+        return None;
+    }
+    let digits: String = s.chars().filter(char::is_ascii_digit).collect();
+    (digits.len() == 9).then_some(digits)
+}
+
+fn format_device_id(digits: &str) -> String {
+    format!("{} {} {}", &digits[0..3], &digits[3..6], &digits[6..9])
 }
 
 fn local_ipv4s() -> Vec<String> {
@@ -265,6 +279,25 @@ impl Lan {
 
     /// Looks for hosts on the LAN for `wait`. Skips this device.
     pub fn discover(&self, wait: Duration) -> Result<Vec<DiscoveredHost>, String> {
+        self.browse(wait, None)
+    }
+
+    /// Finds the LAN address currently announced for a 9-digit device ID.
+    /// The answer is only a hint: mDNS is not authenticated, so callers must check the
+    /// key in the handshake (pairing compares the device ID, reconnect pins the key).
+    pub fn find_device(&self, device_id: &str, wait: Duration) -> Result<SocketAddr, String> {
+        let digits = normalize_device_id(device_id).ok_or("A Device ID has 9 digits, for example 594 515 446.")?;
+        let found = self.browse(wait, Some(&digits))?;
+        let host = found.into_iter().find(|h| h.device_id.replace(' ', "") == digits).ok_or_else(|| {
+            format!(
+                "No PC with Device ID {} was found on this network. Check that it is on the same network and has \"Accept connections\" turned on.",
+                format_device_id(&digits)
+            )
+        })?;
+        host.address.parse().map_err(|_| "The PC announced a bad address.".to_string())
+    }
+
+    fn browse(&self, wait: Duration, stop_at: Option<&str>) -> Result<Vec<DiscoveredHost>, String> {
         let daemon = mdns_sd::ServiceDaemon::new().map_err(|e| e.to_string())?;
         let rx = daemon.browse(SERVICE_TYPE).map_err(|e| e.to_string())?;
         let me: String = self.identity.device_id().chars().filter(char::is_ascii_digit).collect();
@@ -280,10 +313,14 @@ impl Lan {
                     let Some(ip) = info.get_addresses_v4().into_iter().next() else { continue };
                     let name = crate::trust::clean_name(info.get_property_val_str("name").unwrap_or(""));
                     let device_id = format!("{} {} {}", &id[0..3], &id[3..6], &id[6..9]);
+                    let done = stop_at == Some(id.as_str());
                     found.insert(
                         id,
                         DiscoveredHost { name, device_id, address: SocketAddr::new(ip.into(), info.get_port()).to_string() },
                     );
+                    if done {
+                        break;
+                    }
                 }
                 Ok(_) => {}
                 Err(_) => break,
@@ -296,8 +333,22 @@ impl Lan {
         Ok(list)
     }
 
-    /// Controller side: pair with the host at `addr`. Blocks until done.
-    pub fn pair_with(&self, addr: SocketAddr) -> Result<PairResult, String> {
+    /// Controller side: pair with a host given by Device ID (looked up on the LAN) or
+    /// by IP address. Blocks until done.
+    pub fn pair_with_target(&self, target: &str) -> Result<PairResult, String> {
+        match normalize_device_id(target) {
+            Some(digits) => {
+                let addr = self.find_device(&digits, Duration::from_secs(5))?;
+                self.pair_with(addr, Some(format_device_id(&digits)))
+            }
+            None => self.pair_with(parse_address(target)?, None),
+        }
+    }
+
+    /// Controller side: pair with the host at `addr`. If `expected_id` is given, the
+    /// pairing is cancelled automatically unless the key presented in the handshake
+    /// has that Device ID, so a spoofed LAN announcement cannot redirect it.
+    pub fn pair_with(&self, addr: SocketAddr, expected_id: Option<String>) -> Result<PairResult, String> {
         if self.pairing_busy.swap(true, Ordering::SeqCst) {
             return Err("Another pairing is already in progress.".into());
         }
@@ -305,11 +356,21 @@ impl Lan {
         let stream = connect(addr)?;
         let notify = self.notify.clone();
         let pending = self.pending.clone();
+        let mut id_mismatch = false;
         let outcome = pairing::pair_as_controller(stream, &self.identity, &(self.name)(), |o| {
+            if expected_id.as_ref().is_some_and(|want| *want != o.peer_device_id) {
+                id_mismatch = true;
+                return false;
+            }
             pending.ask(&notify, "pairing-code", o)
         });
         let addr_s = addr.to_string();
-        self.finish_pairing(outcome, PeerRole::Host, &addr_s)
+        let result = self.finish_pairing(outcome, PeerRole::Host, &addr_s);
+        if id_mismatch {
+            tracing::warn!(%addr, "device at address did not have the requested Device ID");
+            return Err("The PC that answered does not have that Device ID. Pairing was cancelled.".into());
+        }
+        result
     }
 
     fn finish_pairing(
@@ -333,10 +394,19 @@ impl Lan {
             let key: [u8; 32] = crate::identity::from_hex(&d.public_key)
                 .and_then(|k| k.try_into().ok())
                 .ok_or("Stored key is damaged.")?;
-            let addr = d.last_address.clone().ok_or("No address is known for that device.")?;
-            (key, parse_address(&addr)?)
+            (key, d.last_address.as_deref().and_then(|a| parse_address(a).ok()))
         };
-        let stream = connect(addr)?;
+        // Try the last known address first; if it fails (for example the router gave the
+        // PC a new IP), look the Device ID up on the LAN. The key is pinned either way.
+        let stream = match addr.map(connect) {
+            Some(Ok(s)) => s,
+            _ => {
+                let found = self.find_device(device_id, Duration::from_secs(4))?;
+                let s = connect(found)?;
+                let _ = self.trust.lock().expect("trust lock").set_last_address(device_id, &found.to_string());
+                s
+            }
+        };
         let mut ch = pairing::connect_trusted(stream, &self.identity, &key).map_err(|e| {
             tracing::warn!(error = %e, "trusted connection failed");
             "The host did not accept this device. It may have removed the pairing, or it is not accepting connections.".to_string()
@@ -516,7 +586,7 @@ mod tests {
         host.lan.start_on(format!("127.0.0.1:{port}").parse().unwrap(), false).unwrap();
         let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
 
-        let r = controller.lan.pair_with(addr).unwrap();
+        let r = controller.lan.pair_with(addr, None).unwrap();
         assert!(matches!(r, PairResult::Paired { ref name, .. } if name == "Customer PC"));
         thread::sleep(Duration::from_millis(200));
         assert_eq!(host.trust.lock().unwrap().list().len(), 1);
@@ -532,7 +602,7 @@ mod tests {
 
         host.lan.stop_hosting();
         thread::sleep(Duration::from_millis(300));
-        assert!(controller.lan.pair_with(addr).is_err(), "closed listener refuses");
+        assert!(controller.lan.pair_with(addr, None).is_err(), "closed listener refuses");
     }
 
     #[test]
@@ -541,12 +611,35 @@ mod tests {
         let controller = side("Technician PC", true);
         let port = free_port();
         host.lan.start_on(format!("127.0.0.1:{port}").parse().unwrap(), false).unwrap();
-        let r = controller.lan.pair_with(format!("127.0.0.1:{port}").parse().unwrap()).unwrap();
+        let r = controller.lan.pair_with(format!("127.0.0.1:{port}").parse().unwrap(), None).unwrap();
         assert!(matches!(r, PairResult::Rejected));
         thread::sleep(Duration::from_millis(200));
         assert!(host.trust.lock().unwrap().list().is_empty());
         assert!(controller.trust.lock().unwrap().list().is_empty());
         host.lan.stop_hosting();
+    }
+
+    #[test]
+    fn wrong_device_id_at_address_is_cancelled_and_stores_nothing() {
+        let host = side("Customer PC", true);
+        let controller = side("Technician PC", true);
+        let port = free_port();
+        host.lan.start_on(format!("127.0.0.1:{port}").parse().unwrap(), false).unwrap();
+        let r = controller.lan.pair_with(format!("127.0.0.1:{port}").parse().unwrap(), Some("000 000 000".into()));
+        assert!(r.is_err());
+        thread::sleep(Duration::from_millis(200));
+        assert!(controller.trust.lock().unwrap().list().is_empty());
+        assert!(host.trust.lock().unwrap().list().is_empty());
+        host.lan.stop_hosting();
+    }
+
+    #[test]
+    fn device_id_parsing() {
+        assert_eq!(normalize_device_id("594 515 446").as_deref(), Some("594515446"));
+        assert_eq!(normalize_device_id("594-515-446").as_deref(), Some("594515446"));
+        assert_eq!(normalize_device_id("594515446").as_deref(), Some("594515446"));
+        assert!(normalize_device_id("59451544").is_none());
+        assert!(normalize_device_id("192.168.1.20").is_none());
     }
 
     #[test]
