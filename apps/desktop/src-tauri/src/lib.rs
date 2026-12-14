@@ -191,15 +191,22 @@ pub fn run() {
 
             let handle = app.handle().clone();
             let notify: lan::Notify = Arc::new(move |event, payload| {
-                if event == "pairing-request" {
-                    // A pairing request must be seen: bring the window forward.
-                    if let Some(w) = handle.get_webview_window("main") {
-                        let _ = w.unminimize();
-                        let _ = w.show();
-                        let _ = w.set_focus();
-                    }
+                match handle.emit(event, payload) {
+                    Ok(()) => tracing::debug!(event, "ui event sent"),
+                    Err(e) => tracing::error!(error = %e, event, "could not send ui event"),
                 }
-                let _ = handle.emit(event, payload);
+                if event == "pairing-request" {
+                    // A pairing request must be seen: bring the window forward. Done on
+                    // its own thread so window calls can never hold up the protocol.
+                    let h = handle.clone();
+                    std::thread::spawn(move || {
+                        if let Some(w) = h.get_webview_window("main") {
+                            let _ = w.unminimize();
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    });
+                }
             });
             let name_settings = settings.clone();
             let name: lan::NameFn = Arc::new(move || {

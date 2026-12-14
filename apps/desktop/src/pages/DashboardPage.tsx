@@ -4,7 +4,7 @@ import { StatusPill } from "../components/StatusPill";
 import { PageHeader, type PageId } from "../layout/AppShell";
 import { useEffect, useState } from "react";
 import type { Role, Settings } from "../lib/settings";
-import { getDeviceIdentity, type DeviceIdentity } from "../lib/tauri";
+import { getDeviceIdentity, listTrusted, type DeviceIdentity } from "../lib/tauri";
 
 const ROLE_LABEL: Record<Role, string> = {
   controller: "Controller (gives support)",
@@ -15,8 +15,10 @@ const ROLE_LABEL: Record<Role, string> = {
 export function DashboardPage({ settings, onNavigate }: { settings: Settings; onNavigate: (p: PageId) => void }) {
   const name = settings.deviceDisplayName || "Not named yet";
   const [identity, setIdentity] = useState<DeviceIdentity | null>(null);
+  const [paired, setPaired] = useState(0);
   useEffect(() => {
     getDeviceIdentity().then(setIdentity).catch(() => setIdentity(null));
+    listTrusted().then((d) => setPaired(d.length)).catch(() => setPaired(0));
   }, []);
   return (
     <>
@@ -43,8 +45,8 @@ export function DashboardPage({ settings, onNavigate }: { settings: Settings; on
           <p className="mt-3 text-sm text-muted">Remote sessions are not available in this version.</p>
         </Card>
         <Card title="Paired devices">
-          <p className="text-lg font-semibold text-text">0</p>
-          <p className="mt-1 text-sm text-muted">Pairing is added in a later release.</p>
+          <p className="text-lg font-semibold text-text">{paired}</p>
+          <p className="mt-1 text-sm text-muted">Pair and manage PCs on the Devices page.</p>
         </Card>
       </div>
       <Card title="Get started" className="mt-4">

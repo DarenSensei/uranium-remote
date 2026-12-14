@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { AppShell, type PageId } from "./layout/AppShell";
+import { PairingDialog } from "./components/PairingDialog";
 import { DashboardPage } from "./pages/DashboardPage";
 import { DevicesPage } from "./pages/DevicesPage";
 import { SessionsPage } from "./pages/SessionsPage";
@@ -41,6 +42,7 @@ export default function App() {
       {page === "devices" && <DevicesPage />}
       {page === "sessions" && <SessionsPage />}
       {page === "settings" && <SettingsPage key={JSON.stringify(settings)} settings={settings} version={version} onSaved={setSettings} />}
+      <PairingDialog />
     </AppShell>
   );
 }

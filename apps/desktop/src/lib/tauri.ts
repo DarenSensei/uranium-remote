@@ -40,3 +40,100 @@ export async function getDeviceIdentity(): Promise<DeviceIdentity | null> {
   if (!inDesktopApp) return null;
   return invoke<DeviceIdentity>("device_identity");
 }
+
+// ---------- Sprint 2: hosting, discovery, pairing, trusted devices ----------
+
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+export interface HostingStatus {
+  enabled: boolean;
+  port: number;
+  addresses: string[];
+  /** False if LAN announcement failed; manual address entry still works. */
+  announced: boolean;
+}
+
+export interface DiscoveredHost {
+  name: string;
+  deviceId: string;
+  address: string;
+}
+
+export type PairResult =
+  | { result: "paired"; deviceId: string; name: string }
+  | { result: "rejected" }
+  | { result: "cancelled" };
+
+export interface TrustedDevice {
+  deviceId: string;
+  name: string;
+  fingerprint: string;
+  /** "controller": that PC may ask to support this one. "host": this PC may support that one. */
+  role: "controller" | "host";
+  pairedAt: number;
+  lastAddress?: string | null;
+}
+
+/** Sent when a person must answer: "pairing-request" on the host, "pairing-code" on the controller. */
+export interface PairingPrompt {
+  requestId: number;
+  peerName: string;
+  peerDeviceId: string;
+  peerFingerprint: string;
+  code: string;
+  expiresInSecs: number;
+}
+
+function desktopOnly(): never {
+  throw new Error("This works only in the desktop app.");
+}
+
+export async function getHostingStatus(): Promise<HostingStatus> {
+  if (!inDesktopApp) return { enabled: false, port: 47821, addresses: [], announced: false };
+  return invoke<HostingStatus>("hosting_status");
+}
+
+export async function setHosting(enabled: boolean): Promise<HostingStatus> {
+  if (!inDesktopApp) desktopOnly();
+  return invoke<HostingStatus>("set_hosting", { enabled });
+}
+
+export async function discoverHosts(): Promise<DiscoveredHost[]> {
+  if (!inDesktopApp) return [];
+  return invoke<DiscoveredHost[]>("discover_hosts");
+}
+
+export async function pairWithHost(address: string): Promise<PairResult> {
+  if (!inDesktopApp) desktopOnly();
+  return invoke<PairResult>("pair_with_host", { address });
+}
+
+export async function answerPairing(requestId: number, approve: boolean): Promise<boolean> {
+  if (!inDesktopApp) return false;
+  return invoke<boolean>("answer_pairing", { requestId, approve });
+}
+
+export async function listTrusted(): Promise<TrustedDevice[]> {
+  if (!inDesktopApp) return [];
+  return invoke<TrustedDevice[]>("list_trusted");
+}
+
+export async function removeTrusted(deviceId: string): Promise<void> {
+  if (!inDesktopApp) desktopOnly();
+  return invoke<void>("remove_trusted", { deviceId });
+}
+
+export async function testConnection(deviceId: string): Promise<void> {
+  if (!inDesktopApp) desktopOnly();
+  return invoke<void>("test_connection", { deviceId });
+}
+
+/** Subscribes to an app event. Returns a no-op unsubscribe outside the desktop app. */
+export async function onAppEvent<T>(name: string, handler: (payload: T) => void): Promise<UnlistenFn> {
+  if (!inDesktopApp) return () => {};
+  return listen<T>(name, (e) => handler(e.payload));
+}
+
+export function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}

@@ -1,49 +1,287 @@
+import { useCallback, useEffect, useState } from "react";
+import { Button } from "../components/Button";
+import { Card } from "../components/Card";
 import { EmptyState } from "../components/EmptyState";
 import { StatusPill } from "../components/StatusPill";
+import { TextField } from "../components/TextField";
 import { PageHeader } from "../layout/AppShell";
-import { SAMPLE_DEVICES, sampleDevicesEnabled } from "../lib/sampleDevices";
+import {
+  discoverHosts,
+  errorText,
+  getHostingStatus,
+  inDesktopApp,
+  listTrusted,
+  onAppEvent,
+  pairWithHost,
+  removeTrusted,
+  setHosting,
+  testConnection,
+  type DiscoveredHost,
+  type HostingStatus,
+  type TrustedDevice,
+} from "../lib/tauri";
 
-// `import.meta.env.DEV` is replaced with `false` in release builds, so this whole
-// expression folds to false and the sample data is left out of the bundle.
-const SHOW_SAMPLES = import.meta.env.DEV && sampleDevicesEnabled(import.meta.env);
+type Notice = { kind: "ok" | "error"; text: string } | null;
+
+function NoticeLine({ notice }: { notice: Notice }) {
+  if (!notice) return null;
+  return (
+    <p role="status" className={`mt-3 text-sm ${notice.kind === "ok" ? "text-ok" : "text-danger"}`}>
+      {notice.text}
+    </p>
+  );
+}
+
+function HostingCard() {
+  const [status, setStatus] = useState<HostingStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<Notice>(null);
+
+  useEffect(() => {
+    getHostingStatus().then(setStatus).catch(() => setStatus(null));
+  }, []);
+
+  const toggle = async () => {
+    if (!status) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      setStatus(await setHosting(!status.enabled));
+    } catch (e) {
+      setNotice({ kind: "error", text: errorText(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const on = status?.enabled ?? false;
+  return (
+    <Card title="Accept connections on this PC">
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <StatusPill status={on ? "ok" : "idle"} label={on ? "Accepting pairing requests" : "Off"} />
+          <p className="mt-2 text-sm text-muted">
+            {on
+              ? `Other PCs on this network can find this one and ask to pair. Address: ${
+                  status?.addresses.length ? status.addresses.map((a) => `${a}:${status.port}`).join(", ") : `port ${status?.port}`
+                }.`
+              : "Turn this on when someone needs to pair with this PC. Windows may ask you to allow Uranium Remote through the firewall."}
+          </p>
+          {on && status && !status.announced && (
+            <p className="mt-1 text-xs text-warn">This PC could not announce itself on the network. Others can still pair by typing the address.</p>
+          )}
+        </div>
+        <Button variant={on ? "secondary" : "primary"} onClick={toggle} disabled={busy || !inDesktopApp || !status}>
+          {on ? "Stop accepting" : "Start accepting"}
+        </Button>
+      </div>
+      <NoticeLine notice={notice} />
+    </Card>
+  );
+}
+
+function PairCard({ onPaired }: { onPaired: () => void }) {
+  const [found, setFound] = useState<DiscoveredHost[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [address, setAddress] = useState("");
+  const [pairing, setPairing] = useState<string | null>(null);
+  const [notice, setNotice] = useState<Notice>(null);
+
+  const search = async () => {
+    setSearching(true);
+    setNotice(null);
+    try {
+      setFound(await discoverHosts());
+    } catch (e) {
+      setNotice({ kind: "error", text: errorText(e) });
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const pair = async (target: string) => {
+    setPairing(target);
+    setNotice(null);
+    try {
+      const r = await pairWithHost(target);
+      if (r.result === "paired") {
+        setNotice({ kind: "ok", text: `Paired with ${r.name} (ID ${r.deviceId}).` });
+        onPaired();
+      } else if (r.result === "rejected") {
+        setNotice({ kind: "error", text: "The other PC did not approve the pairing." });
+      } else {
+        setNotice({ kind: "error", text: "Pairing was cancelled. Nothing was saved." });
+      }
+    } catch (e) {
+      setNotice({ kind: "error", text: errorText(e) });
+    } finally {
+      setPairing(null);
+    }
+  };
+
+  return (
+    <Card title="Pair with another PC">
+      <p className="text-sm text-muted">
+        The other PC must have "Accept connections" turned on. Both screens will show a 6-digit code to compare.
+      </p>
+      <div className="mt-4 flex items-center gap-3">
+        <Button variant="secondary" onClick={search} disabled={searching || !inDesktopApp}>
+          {searching ? "Searching…" : "Find PCs on this network"}
+        </Button>
+      </div>
+      {found && (
+        <ul className="mt-3 divide-y divide-border rounded-md border border-border">
+          {found.length === 0 && <li className="px-4 py-3 text-sm text-muted">No PCs found. You can type the address instead.</li>}
+          {found.map((h) => (
+            <li key={h.deviceId} className="flex items-center justify-between px-4 py-3 text-sm">
+              <span>
+                <span className="font-medium text-text">{h.name}</span>{" "}
+                <span className="text-muted">ID {h.deviceId} · {h.address}</span>
+              </span>
+              <Button onClick={() => pair(h.address)} disabled={pairing !== null}>
+                {pairing === h.address ? "Waiting for the code…" : "Pair"}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form
+        className="mt-4 flex items-end gap-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (address.trim()) void pair(address.trim());
+        }}
+      >
+        <TextField
+          className="w-72"
+          label="Or type its address"
+          hint="Shown on the other PC, for example 192.168.1.20:47821"
+          value={address}
+          onChange={(e) => setAddress(e.target.value)}
+          spellCheck={false}
+        />
+        <Button type="submit" disabled={!address.trim() || pairing !== null || !inDesktopApp} className="mb-5">
+          {pairing === address.trim() ? "Waiting for the code…" : "Pair by address"}
+        </Button>
+      </form>
+      <NoticeLine notice={notice} />
+    </Card>
+  );
+}
+
+function TrustedList({ devices, onChanged }: { devices: TrustedDevice[]; onChanged: () => void }) {
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const [checking, setChecking] = useState<string | null>(null);
+  const [notice, setNotice] = useState<Notice>(null);
+
+  const remove = async (d: TrustedDevice) => {
+    setNotice(null);
+    try {
+      await removeTrusted(d.deviceId);
+      setNotice({ kind: "ok", text: `${d.name} was removed. It can no longer connect without pairing again.` });
+      onChanged();
+    } catch (e) {
+      setNotice({ kind: "error", text: errorText(e) });
+    } finally {
+      setConfirming(null);
+    }
+  };
+
+  const check = async (d: TrustedDevice) => {
+    setChecking(d.deviceId);
+    setNotice(null);
+    try {
+      await testConnection(d.deviceId);
+      setNotice({ kind: "ok", text: `${d.name} accepted this PC without a new code.` });
+    } catch (e) {
+      setNotice({ kind: "error", text: errorText(e) });
+    } finally {
+      setChecking(null);
+    }
+  };
+
+  if (devices.length === 0) {
+    return (
+      <EmptyState
+        title="No devices paired yet"
+        body="Pair with another PC above. Paired PCs appear here, and you can remove any of them at any time."
+      />
+    );
+  }
+
+  return (
+    <Card title="Paired devices">
+      <table className="w-full text-left text-sm">
+        <thead className="text-muted">
+          <tr>
+            <th scope="col" className="py-2 pr-4 font-medium">Name</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Device ID</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Relationship</th>
+            <th scope="col" className="py-2 pr-4 font-medium">Paired</th>
+            <th scope="col" className="py-2 font-medium"><span className="sr-only">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {devices.map((d) => (
+            <tr key={d.deviceId} className="border-t border-border align-middle">
+              <td className="py-3 pr-4 text-text">{d.name}</td>
+              <td className="py-3 pr-4 font-mono text-text">{d.deviceId}</td>
+              <td className="py-3 pr-4 text-muted">{d.role === "host" ? "You can support it" : "It can ask to support this PC"}</td>
+              <td className="py-3 pr-4 text-muted">{new Date(d.pairedAt * 1000).toLocaleDateString()}</td>
+              <td className="py-3 text-right">
+                {confirming === d.deviceId ? (
+                  <span className="inline-flex items-center gap-2">
+                    <span className="text-xs text-text">Remove {d.name}?</span>
+                    <Button variant="danger" onClick={() => remove(d)}>Remove {d.name}</Button>
+                    <Button variant="ghost" onClick={() => setConfirming(null)}>Keep</Button>
+                  </span>
+                ) : (
+                  <span className="inline-flex gap-2">
+                    {d.role === "host" && (
+                      <Button variant="secondary" onClick={() => check(d)} disabled={checking !== null}>
+                        {checking === d.deviceId ? "Checking…" : "Check connection"}
+                      </Button>
+                    )}
+                    <Button variant="ghost" onClick={() => setConfirming(d.deviceId)}>Remove</Button>
+                  </span>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <NoticeLine notice={notice} />
+    </Card>
+  );
+}
 
 export function DevicesPage() {
-  const devices = SHOW_SAMPLES ? SAMPLE_DEVICES : [];
+  const [devices, setDevices] = useState<TrustedDevice[]>([]);
+  const refresh = useCallback(() => {
+    listTrusted().then(setDevices).catch(() => setDevices([]));
+  }, []);
+
+  useEffect(() => {
+    refresh();
+    const sub = onAppEvent("trusted-changed", refresh);
+    return () => {
+      sub.then((un) => un());
+    };
+  }, [refresh]);
+
   return (
     <>
-      <PageHeader title="Devices" description="Computers paired with this one appear here." />
-      {devices.length === 0 ? (
-        <EmptyState
-          title="No devices paired yet"
-          body="Secure pairing arrives in the next release. Once a computer is paired with this one, it will be listed here with its status."
-        />
-      ) : (
-        <div className="rounded-lg border border-warn bg-surface">
-          <p className="border-b border-border px-4 py-2 text-xs font-semibold text-warn">
-            Sample data (development build only). These are not real devices.
-          </p>
-          <table className="w-full text-left text-sm">
-            <thead className="text-muted">
-              <tr>
-                <th scope="col" className="px-4 py-2 font-medium">Name</th>
-                <th scope="col" className="px-4 py-2 font-medium">Status</th>
-                <th scope="col" className="px-4 py-2 font-medium">Last seen</th>
-              </tr>
-            </thead>
-            <tbody>
-              {devices.map((d) => (
-                <tr key={d.id} className="border-t border-border">
-                  <td className="px-4 py-3 text-text">{d.name}</td>
-                  <td className="px-4 py-3">
-                    <StatusPill status={d.status === "online" ? "ok" : "idle"} label={d.status === "online" ? "Online" : "Offline"} />
-                  </td>
-                  <td className="px-4 py-3 text-muted">{d.lastSeen}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+      <PageHeader title="Devices" description="Pair with other PCs and manage the ones you trust." />
+      {!inDesktopApp && (
+        <p className="mb-4 text-sm text-warn">Pairing works only in the desktop app. This browser preview shows the layout.</p>
       )}
+      <div className="grid grid-cols-2 gap-4">
+        <HostingCard />
+        <PairCard onPaired={refresh} />
+      </div>
+      <div className="mt-4">
+        <TrustedList devices={devices} onChanged={refresh} />
+      </div>
     </>
   );
 }
