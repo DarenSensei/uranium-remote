@@ -9,7 +9,7 @@ import { SessionsPage } from "./pages/SessionsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { ViewerPage } from "./pages/ViewerPage";
 import { DEFAULT_SETTINGS, type Settings, type Theme } from "./lib/settings";
-import { endSession, getAppInfo, getSessionStatus, getSettings, onAppEvent, type SessionInfo } from "./lib/tauri";
+import { endSession, getAppInfo, getSettings, listSessions, onAppEvent, type SessionInfo } from "./lib/tauri";
 
 function applyTheme(theme: Theme) {
   const root = document.documentElement;
@@ -25,7 +25,7 @@ function HostSessionBanner({ session }: { session: SessionInfo }) {
         <span className="mr-2 inline-block h-2 w-2 rounded-full bg-warn" aria-hidden="true" />
         <strong>{session.peerName}</strong> is {session.control ? "viewing and controlling" : "viewing"} this PC.
       </p>
-      <Button variant="danger" onClick={() => void endSession()}>
+      <Button variant="danger" onClick={() => void endSession(session.id)}>
         End session
       </Button>
     </div>
@@ -37,8 +37,10 @@ export default function App() {
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [version, setVersion] = useState("");
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [session, setSession] = useState<SessionInfo | null>(null);
+  const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [lastEnd, setLastEnd] = useState<string | null>(null);
+  /** Which tab is shown: 0 = the app itself, otherwise a viewer session id. */
+  const [tab, setTab] = useState(0);
 
   useEffect(() => {
     Promise.all([getSettings(), getAppInfo()])
@@ -47,14 +49,16 @@ export default function App() {
         setVersion(info.version);
       })
       .catch((e) => setLoadError(e instanceof Error ? e.message : String(e)));
-    getSessionStatus().then(setSession).catch(() => setSession(null));
+    listSessions().then(setSessions).catch(() => setSessions([]));
     const subs = [
       onAppEvent<SessionInfo>("session-started", (s) => {
         setLastEnd(null);
-        setSession(s);
+        setSessions((cur) => [...cur.filter((c) => c.id !== s.id), s]);
+        if (s.role === "controller") setTab(s.id);
       }),
-      onAppEvent<{ reason: string }>("session-ended", (p) => {
-        setSession(null);
+      onAppEvent<{ id: number; reason: string }>("session-ended", (p) => {
+        setSessions((cur) => cur.filter((c) => c.id !== p.id));
+        setTab((t) => (t === p.id ? 0 : t));
         setLastEnd(p.reason);
       }),
     ];
@@ -65,13 +69,15 @@ export default function App() {
 
   useEffect(() => applyTheme(settings.theme), [settings.theme]);
 
-  if (session?.role === "controller") {
-    return <ViewerPage session={session} />;
-  }
+  const viewers = sessions.filter((s) => s.role === "controller");
+  const hosted = sessions.filter((s) => s.role === "host");
+  const shownTab = viewers.some((v) => v.id === tab) ? tab : 0;
 
-  return (
+  const shell = (
     <AppShell page={page} onNavigate={setPage} version={version}>
-      {session?.role === "host" && <HostSessionBanner session={session} />}
+      {hosted.map((s) => (
+        <HostSessionBanner key={s.id} session={s} />
+      ))}
       {lastEnd && (
         <p role="status" className="mb-4 rounded-md border border-border px-4 py-2 text-sm text-muted">
           The session ended: {lastEnd}.{" "}
@@ -92,5 +98,31 @@ export default function App() {
       <PairingDialog />
       <SessionRequestDialog />
     </AppShell>
+  );
+
+  if (viewers.length === 0) return shell;
+
+  return (
+    <div className="flex h-full flex-col">
+      <nav aria-label="Sessions" className="flex shrink-0 gap-1 border-b border-border bg-surface-2 px-2 pt-1">
+        {[{ id: 0, label: "Uranium Remote" }, ...viewers.map((v) => ({ id: v.id, label: v.peerName }))].map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            aria-current={shownTab === t.id ? "page" : undefined}
+            onClick={() => setTab(t.id)}
+            className={`rounded-t-md px-4 py-1.5 text-sm ${shownTab === t.id ? "bg-surface font-semibold text-text" : "text-muted hover:text-text"}`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </nav>
+      <div className="min-h-0 flex-1">
+        <div className={shownTab === 0 ? "h-full" : "hidden"}>{shell}</div>
+        {viewers.map((v) => (
+          <ViewerPage key={v.id} session={v} visible={shownTab === v.id} />
+        ))}
+      </div>
+    </div>
   );
 }

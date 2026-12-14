@@ -668,17 +668,17 @@ mod tests {
         assert_eq!(info.role, "controller");
         assert!(!info.control);
         thread::sleep(Duration::from_millis(200));
-        let h = host.sessions.status().expect("host sees the session");
+        let h = host.sessions.list().pop().expect("host sees the session");
         assert_eq!((h.role, h.peer_name.as_str()), ("host", "Technician PC"));
 
-        // Only one session at a time on the controller.
+        // Only one session per PC pair and direction.
         let ch2 = controller.lan.connect_paired(&host_id).unwrap();
         assert!(controller.sessions.controller_start(ch2, false).is_err());
 
-        controller.sessions.end("test done");
+        controller.sessions.end(info.id, "test done");
         thread::sleep(Duration::from_millis(500));
-        assert!(controller.sessions.status().is_none());
-        assert!(host.sessions.status().is_none(), "host ends when the controller ends");
+        assert!(controller.sessions.list().is_empty());
+        assert!(host.sessions.list().is_empty(), "host ends when the controller ends");
         host.lan.stop_hosting();
 
         // A host that says no.

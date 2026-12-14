@@ -12,7 +12,8 @@
 //! either             : Ping every 5 s; End { reason }
 //! ```
 //!
-//! Only one session at a time. Either side can end it; the host releases held keys.
+//! Up to `MAX_SESSIONS` sessions at once, at most one per peer and direction. Either side
+//! can end a session; the host releases held keys.
 
 use crate::audit::{AuditLog, Event, Peer};
 use crate::identity::device_id_for;
@@ -30,6 +31,7 @@ use std::time::Duration;
 const PING_EVERY: Duration = Duration::from_secs(5);
 const PEER_SILENT_LIMIT: Duration = Duration::from_secs(20);
 const DECISION_WAIT: Duration = Duration::from_secs(75);
+pub const MAX_SESSIONS: usize = 10;
 
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "t", rename_all = "camelCase")]
@@ -46,6 +48,7 @@ enum Msg {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionInfo {
+    pub id: u64,
     /// "host": this PC is being supported. "controller": this PC is giving support.
     pub role: &'static str,
     pub peer_name: String,
@@ -71,7 +74,7 @@ struct Active {
 }
 
 pub struct Sessions {
-    active: Mutex<Option<Active>>,
+    active: Mutex<std::collections::HashMap<u64, Active>>,
     next_id: AtomicU64,
     trust: Arc<Mutex<TrustStore>>,
     audit: Arc<AuditLog>,
@@ -102,21 +105,40 @@ fn spawn_pinger(writer: Arc<Mutex<ChannelWriter>>, stop: Arc<AtomicBool>) {
 
 impl Sessions {
     pub fn new(trust: Arc<Mutex<TrustStore>>, audit: Arc<AuditLog>, notify: Notify, pending: Arc<Pending>) -> Self {
-        Self { active: Mutex::new(None), next_id: AtomicU64::new(1), trust, audit, notify, pending }
+        Self { active: Mutex::new(Default::default()), next_id: AtomicU64::new(1), trust, audit, notify, pending }
     }
 
-    pub fn status(&self) -> Option<SessionInfo> {
-        self.active.lock().expect("session lock").as_ref().map(|a| a.info.clone())
+    pub fn list(&self) -> Vec<SessionInfo> {
+        let mut v: Vec<_> = self.active.lock().expect("session lock").values().map(|a| a.info.clone()).collect();
+        v.sort_by_key(|s| s.id);
+        v
     }
 
-    fn begin(&self, info: SessionInfo, writer: Arc<Mutex<ChannelWriter>>, answers: Option<mpsc::Receiver<String>>) -> Option<(u64, Arc<AtomicBool>)> {
+    fn has_peer(&self, role: &str, peer_device_id: &str) -> bool {
+        self.active
+            .lock()
+            .expect("session lock")
+            .values()
+            .any(|a| a.info.role == role && a.info.peer_device_id == peer_device_id)
+    }
+
+    fn get(&self, id: u64, role: &str) -> Option<(Arc<Mutex<ChannelWriter>>, SessionInfo, Option<Arc<Mutex<mpsc::Receiver<String>>>>)> {
+        let active = self.active.lock().expect("session lock");
+        let a = active.get(&id).filter(|a| a.info.role == role)?;
+        Some((a.writer.clone(), a.info.clone(), a.answers.clone()))
+    }
+
+    fn begin(&self, mut info: SessionInfo, writer: Arc<Mutex<ChannelWriter>>, answers: Option<mpsc::Receiver<String>>) -> Option<(u64, Arc<AtomicBool>)> {
         let mut active = self.active.lock().expect("session lock");
-        if active.is_some() {
+        if active.len() >= MAX_SESSIONS
+            || active.values().any(|a| a.info.role == info.role && a.info.peer_device_id == info.peer_device_id)
+        {
             return None;
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        info.id = id;
         let stop = Arc::new(AtomicBool::new(false));
-        *active = Some(Active { id, info: info.clone(), writer, stop: stop.clone(), answers: answers.map(|r| Arc::new(Mutex::new(r))) });
+        active.insert(id, Active { id, info: info.clone(), writer, stop: stop.clone(), answers: answers.map(|r| Arc::new(Mutex::new(r))) });
         drop(active);
         (self.notify)("session-started", serde_json::to_value(&info).unwrap_or_default());
         Some((id, stop))
@@ -126,7 +148,7 @@ impl Sessions {
     fn finish(&self, id: u64, reason: &str) {
         let ended = {
             let mut active = self.active.lock().expect("session lock");
-            if active.as_ref().is_some_and(|a| a.id == id) { active.take() } else { None }
+            active.remove(&id)
         };
         if let Some(a) = ended {
             a.stop.store(true, Ordering::SeqCst);
@@ -136,13 +158,13 @@ impl Sessions {
                 Peer { device_id: Some(&a.info.peer_device_id), name: Some(&a.info.peer_name), address: None },
                 Some(reason),
             );
-            (self.notify)("session-ended", serde_json::json!({ "reason": reason }));
+            (self.notify)("session-ended", serde_json::json!({ "id": a.id, "reason": reason }));
         }
     }
 
-    /// Ends the current session from this side (host or controller).
-    pub fn end(&self, reason: &str) {
-        let current = self.active.lock().expect("session lock").as_ref().map(|a| (a.id, a.writer.clone()));
+    /// Ends session `id` from this side (host or controller).
+    pub fn end(&self, id: u64, reason: &str) {
+        let current = self.active.lock().expect("session lock").get(&id).map(|a| (a.id, a.writer.clone()));
         if let Some((id, writer)) = current {
             let _ = send(&writer, &Msg::End { reason: reason.to_string() });
             self.finish(id, reason);
@@ -173,9 +195,9 @@ impl Sessions {
         let peer = || Peer { device_id: Some(&peer_id), name: Some(&peer_name), address: None };
         self.audit.record(Event::SessionRequested, peer(), Some(if control { "view and control" } else { "view only" }));
 
-        if self.status().is_some() {
+        if self.has_peer("host", &peer_id) || self.list().len() >= MAX_SESSIONS {
             let _ = send(&writer, &Msg::Answer { allowed: false });
-            self.audit.record(Event::SessionDenied, peer(), Some("another session is active"));
+            self.audit.record(Event::SessionDenied, peer(), Some("already in a session with this PC, or too many sessions"));
             return;
         }
         let prompt = SessionPrompt { peer_name: &peer_name, peer_device_id: &peer_id, control };
@@ -185,7 +207,7 @@ impl Sessions {
             self.audit.record(Event::SessionDenied, peer(), None);
             return;
         }
-        let info = SessionInfo { role: "host", peer_name: peer_name.clone(), peer_device_id: peer_id.clone(), control };
+        let info = SessionInfo { id: 0, role: "host", peer_name: peer_name.clone(), peer_device_id: peer_id.clone(), control };
         let Some((id, stop)) = self.begin(info, writer.clone(), None) else {
             let _ = send(&writer, &Msg::Answer { allowed: false });
             return;
@@ -209,7 +231,7 @@ impl Sessions {
                     let on_end: Box<dyn FnOnce(String) + Send> = Box::new(move |why| {
                         if why != "ended" {
                             tracing::warn!(reason = %why, "video stopped");
-                            me.end(&why);
+                            me.end(id, &why);
                         }
                     });
                     match start_video(&sdp, bind_ip, stop.clone(), on_end) {
@@ -245,9 +267,6 @@ impl Sessions {
     /// Controller side: asks a paired host for a session and waits for the person
     /// there to decide. Returns the session info when allowed.
     pub fn controller_start(self: &Arc<Self>, ch: Channel<TcpStream>, control: bool) -> Result<SessionInfo, String> {
-        if self.status().is_some() {
-            return Err("A session is already active. End it first.".into());
-        }
         let peer_key = *ch.peer_public();
         let peer_id = device_id_for(&peer_key);
         let peer_name = self
@@ -258,6 +277,9 @@ impl Sessions {
             .filter(|d| d.role == PeerRole::Host)
             .map(|d| d.name.clone())
             .ok_or("That PC is not paired as a host.")?;
+        if self.has_peer("controller", &peer_id) {
+            return Err(format!("You are already connected to {peer_name}."));
+        }
         let (mut reader, writer) = ch.split().map_err(|e| e.to_string())?;
         let writer = Arc::new(Mutex::new(writer));
         send(&writer, &Msg::Request { control })?;
@@ -267,9 +289,9 @@ impl Sessions {
             Ok(Msg::Answer { allowed: false }) => return Err(format!("{peer_name} did not allow the session.")),
             _ => return Err(format!("{peer_name} did not answer.")),
         }
-        let info = SessionInfo { role: "controller", peer_name: peer_name.clone(), peer_device_id: peer_id.clone(), control };
+        let info = SessionInfo { id: 0, role: "controller", peer_name: peer_name.clone(), peer_device_id: peer_id.clone(), control };
         let (answer_tx, answer_rx) = mpsc::channel();
-        let (id, stop) = self.begin(info.clone(), writer.clone(), Some(answer_rx)).ok_or("A session is already active.")?;
+        let (id, stop) = self.begin(info.clone(), writer.clone(), Some(answer_rx)).ok_or("Too many sessions, or already connected to that PC.")?;
         self.audit.record(
             Event::SessionStarted,
             Peer { device_id: Some(&peer_id), name: Some(&peer_name), address: None },
@@ -292,16 +314,13 @@ impl Sessions {
             };
             me.finish(id, &reason);
         });
-        Ok(self.status().unwrap_or(SessionInfo { role: "controller", peer_name, peer_device_id: peer_id, control }))
+        Ok(SessionInfo { id, role: "controller", peer_name, peer_device_id: peer_id, control })
     }
 
     /// Controller: sends the viewer's offer and waits for the host's answer.
-    pub fn controller_offer(&self, sdp: String) -> Result<String, String> {
-        let (writer, answers) = {
-            let active = self.active.lock().expect("session lock");
-            let a = active.as_ref().filter(|a| a.info.role == "controller").ok_or("No session is active.")?;
-            (a.writer.clone(), a.answers.clone().ok_or("No session is active.")?)
-        };
+    pub fn controller_offer(&self, id: u64, sdp: String) -> Result<String, String> {
+        let (writer, _, answers) = self.get(id, "controller").ok_or("That session has ended.")?;
+        let answers = answers.ok_or("That session has ended.")?;
         let rx = answers.lock().expect("answers lock");
         while rx.try_recv().is_ok() {} // drop any stale answer
         send(&writer, &Msg::Offer { sdp })?;
@@ -309,13 +328,10 @@ impl Sessions {
     }
 
     /// Controller: forwards input from the viewer. Ignored for view-only sessions.
-    pub fn controller_input(&self, events: Vec<InputEvent>) -> Result<(), String> {
-        let writer = {
-            let active = self.active.lock().expect("session lock");
-            match active.as_ref() {
-                Some(a) if a.info.role == "controller" && a.info.control => a.writer.clone(),
-                _ => return Ok(()),
-            }
+    pub fn controller_input(&self, id: u64, events: Vec<InputEvent>) -> Result<(), String> {
+        let writer = match self.get(id, "controller") {
+            Some((w, info, _)) if info.control => w,
+            _ => return Ok(()),
         };
         if events.is_empty() || events.len() > MAX_EVENTS_PER_BATCH {
             return Ok(());

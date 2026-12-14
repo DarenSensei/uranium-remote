@@ -81,7 +81,7 @@ function HostingCard() {
   );
 }
 
-function PairCard({ onPaired }: { onPaired: () => void }) {
+function PairCard({ onPaired, trusted }: { onPaired: () => void; trusted: TrustedDevice[] }) {
   const [found, setFound] = useState<DiscoveredHost[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [address, setAddress] = useState("");
@@ -100,14 +100,25 @@ function PairCard({ onPaired }: { onPaired: () => void }) {
     }
   };
 
+  /** One step, like typing an ID and pressing Connect: pair first if needed, then ask for a session. */
   const pair = async (target: string) => {
     setPairing(target);
     setNotice(null);
+    const digits = target.replace(/[\s-]/g, "");
+    const known = trusted.find((d) => d.role === "host" && d.deviceId.replace(/\s/g, "") === digits);
     try {
+      if (known) {
+        setNotice({ kind: "ok", text: `Waiting for the person at ${known.name} to allow the session…` });
+        await startSession(known.deviceId, true);
+        setNotice(null);
+        return;
+      }
       const r = await pairWithHost(target);
       if (r.result === "paired") {
-        setNotice({ kind: "ok", text: `Paired with ${r.name} (ID ${r.deviceId}).` });
         onPaired();
+        setNotice({ kind: "ok", text: `Paired with ${r.name}. Waiting for them to allow the session…` });
+        await startSession(r.deviceId, true);
+        setNotice(null);
       } else if (r.result === "rejected") {
         setNotice({ kind: "error", text: "The other PC did not approve the pairing." });
       } else {
@@ -121,9 +132,10 @@ function PairCard({ onPaired }: { onPaired: () => void }) {
   };
 
   return (
-    <Card title="Pair with another PC">
+    <Card title="Connect to another PC">
       <p className="text-sm text-muted">
-        The other PC must have "Accept connections" turned on. Both screens will show a 6-digit code to compare.
+        The other PC must have "Accept connections" turned on. The first time, both screens show a 6-digit code to
+        compare; after that, the person there only needs to allow each session.
       </p>
       <div className="mt-4 flex items-center gap-3">
         <Button variant="secondary" onClick={search} disabled={searching || !inDesktopApp}>
@@ -140,7 +152,7 @@ function PairCard({ onPaired }: { onPaired: () => void }) {
                 <span className="text-muted">ID {h.deviceId} · {h.address}</span>
               </span>
               <Button onClick={() => pair(h.address)} disabled={pairing !== null}>
-                {pairing === h.address ? "Waiting for the code…" : "Pair"}
+                {pairing === h.address ? "Connecting…" : "Connect"}
               </Button>
             </li>
           ))}
@@ -162,7 +174,7 @@ function PairCard({ onPaired }: { onPaired: () => void }) {
           spellCheck={false}
         />
         <Button type="submit" disabled={!address.trim() || pairing !== null || !inDesktopApp} className="mt-6">
-          {pairing === address.trim() ? "Waiting for the code…" : "Pair"}
+          {pairing === address.trim() ? "Connecting…" : "Connect"}
         </Button>
       </form>
       <NoticeLine notice={notice} />
@@ -300,7 +312,7 @@ export function DevicesPage() {
       )}
       <div className="grid grid-cols-2 gap-4">
         <HostingCard />
-        <PairCard onPaired={refresh} />
+        <PairCard onPaired={refresh} trusted={devices} />
       </div>
       <div className="mt-4">
         <TrustedList devices={devices} onChanged={refresh} />

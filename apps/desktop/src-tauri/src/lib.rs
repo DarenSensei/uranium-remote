@@ -87,7 +87,17 @@ fn hosting_status(state: tauri::State<'_, AppState>) -> lan::HostingStatus {
 
 #[tauri::command]
 fn set_hosting(enabled: bool, state: tauri::State<'_, AppState>) -> Result<lan::HostingStatus, String> {
-    if enabled { state.lan.start_hosting(lan::DEFAULT_PORT) } else { Ok(state.lan.stop_hosting()) }
+    if enabled { state.lan.start_hosting(hosting_port()) } else { Ok(state.lan.stop_hosting()) }
+}
+
+/// Developer builds only: `URANIUM_PORT` lets several test copies host on one PC.
+fn hosting_port() -> u16 {
+    if cfg!(debug_assertions)
+        && let Some(p) = std::env::var("URANIUM_PORT").ok().and_then(|v| v.parse().ok())
+    {
+        return p;
+    }
+    lan::DEFAULT_PORT
 }
 
 #[tauri::command]
@@ -160,26 +170,26 @@ async fn start_session(
 
 /// Controller: the viewer's WebRTC offer; returns the host's answer.
 #[tauri::command]
-async fn viewer_offer(sdp: String, state: tauri::State<'_, AppState>) -> Result<String, String> {
+async fn viewer_offer(session_id: u64, sdp: String, state: tauri::State<'_, AppState>) -> Result<String, String> {
     let sessions = state.sessions.clone();
-    tauri::async_runtime::spawn_blocking(move || sessions.controller_offer(sdp))
+    tauri::async_runtime::spawn_blocking(move || sessions.controller_offer(session_id, sdp))
         .await
         .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn viewer_input(events: Vec<input::InputEvent>, state: tauri::State<'_, AppState>) -> Result<(), String> {
-    state.sessions.controller_input(events)
+fn viewer_input(session_id: u64, events: Vec<input::InputEvent>, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    state.sessions.controller_input(session_id, events)
 }
 
 #[tauri::command]
-fn end_session(state: tauri::State<'_, AppState>) {
-    state.sessions.end("ended by user");
+fn end_session(session_id: u64, state: tauri::State<'_, AppState>) {
+    state.sessions.end(session_id, "ended by user");
 }
 
 #[tauri::command]
-fn session_status(state: tauri::State<'_, AppState>) -> Option<session::SessionInfo> {
-    state.sessions.status()
+fn session_status(state: tauri::State<'_, AppState>) -> Vec<session::SessionInfo> {
+    state.sessions.list()
 }
 
 /// Developer builds only: `URANIUM_PROFILE=<name>` keeps a separate data folder so two

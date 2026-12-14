@@ -30,7 +30,7 @@ function gatheringDone(pc: RTCPeerConnection, ms: number): Promise<void> {
  * Controller view of a remote screen. Video arrives over WebRTC; input goes back over the
  * encrypted session channel. Nothing is recorded.
  */
-export function ViewerPage({ session }: { session: SessionInfo }) {
+export function ViewerPage({ session, visible }: { session: SessionInfo; visible: boolean }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [state, setState] = useState<"connecting" | "live" | "failed">("connecting");
   const [error, setError] = useState<string | null>(null);
@@ -57,7 +57,7 @@ export function ViewerPage({ session }: { session: SessionInfo }) {
       try {
         await pc.setLocalDescription(await pc.createOffer());
         await gatheringDone(pc, 2000);
-        const answer = await viewerOffer(pc.localDescription!.sdp);
+        const answer = await viewerOffer(session.id, pc.localDescription!.sdp);
         if (!cancelled) await pc.setRemoteDescription({ type: "answer", sdp: answer });
       } catch (e) {
         if (!cancelled) {
@@ -91,6 +91,7 @@ export function ViewerPage({ session }: { session: SessionInfo }) {
       window.clearInterval(stats);
       pc.close();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Input: batch every 16 ms.
@@ -99,7 +100,7 @@ export function ViewerPage({ session }: { session: SessionInfo }) {
     const flush = window.setInterval(() => {
       if (queue.current.length === 0) return;
       const batch = queue.current.splice(0, 200);
-      void viewerInput(batch).catch(() => {});
+      void viewerInput(session.id, batch).catch(() => {});
     }, 16);
     const releaseAll = () => {
       for (const vk of held.current) queue.current.push({ k: "key", vk, down: false });
@@ -111,7 +112,7 @@ export function ViewerPage({ session }: { session: SessionInfo }) {
       window.clearInterval(flush);
       window.removeEventListener("blur", releaseAll);
     };
-  }, [session.control]);
+  }, [session.control, session.id]);
 
   const point = (e: React.PointerEvent | React.WheelEvent) => {
     const v = videoRef.current;
@@ -140,11 +141,11 @@ export function ViewerPage({ session }: { session: SessionInfo }) {
   };
 
   const disconnect = () => {
-    void endSession();
+    void endSession(session.id);
   };
 
   return (
-    <div className="flex h-full flex-col bg-black">
+    <div className={`h-full flex-col bg-black ${visible ? "flex" : "hidden"}`}>
       <header className="flex items-center justify-between gap-4 border-b border-border bg-surface px-4 py-2">
         <div className="flex items-center gap-3">
           <StatusPill

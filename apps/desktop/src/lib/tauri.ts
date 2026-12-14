@@ -141,6 +141,7 @@ export function errorText(e: unknown): string {
 // ---------- Sprint 3: attended sessions ----------
 
 export interface SessionInfo {
+  id: number;
   /** "host": this PC is being supported. "controller": this PC is giving support. */
   role: "host" | "controller";
   peerName: string;
@@ -169,20 +170,20 @@ export async function startSession(deviceId: string, control: boolean): Promise<
   return invoke<SessionInfo>("start_session", { deviceId, control });
 }
 
-export async function viewerOffer(sdp: string): Promise<string> {
-  return invoke<string>("viewer_offer", { sdp });
+export async function viewerOffer(sessionId: number, sdp: string): Promise<string> {
+  return invoke<string>("viewer_offer", { sessionId, sdp });
 }
 
-export async function viewerInput(events: InputEvent[]): Promise<void> {
-  return invoke<void>("viewer_input", { events });
+export async function viewerInput(sessionId: number, events: InputEvent[]): Promise<void> {
+  return invoke<void>("viewer_input", { sessionId, events });
 }
 
-export async function endSession(): Promise<void> {
+export async function endSession(sessionId: number): Promise<void> {
   if (!inDesktopApp) return;
-  return invoke<void>("end_session");
+  return invoke<void>("end_session", { sessionId });
 }
 
-export async function getSessionStatus(): Promise<SessionInfo | null> {
-  if (!inDesktopApp) return null;
-  return invoke<SessionInfo | null>("session_status");
+export async function listSessions(): Promise<SessionInfo[]> {
+  if (!inDesktopApp) return [];
+  return invoke<SessionInfo[]>("session_status");
 }
