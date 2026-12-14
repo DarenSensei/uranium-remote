@@ -1,10 +1,12 @@
 //! Attended remote sessions between paired PCs (Sprint 3, tasks S3-1, S3-3, S3-5).
 //!
-//! Every session needs the host user's approval, every time. Pairing only lets a PC ask.
+//! Every session needs the host user's approval, unless the host's owner has set an
+//! access password (see `access.rs`) and the paired controller sends it. Pairing alone
+//! only lets a PC ask. A banner on the host shows every session either way.
 //! Session messages travel inside the Noise channel from ADR-005:
 //!
 //! ```text
-//! controller -> host : Request { control }
+//! controller -> host : Request { control, password? }   (or Info: wallpaper thumbnail)
 //! host -> controller : Answer { allowed }            (after the host user decides; 60 s = deny)
 //! controller -> host : Offer { sdp }                 (from the WebView2 viewer)
 //! host -> controller : SdpAnswer { sdp }             (str0m; video then flows peer to peer)
@@ -15,6 +17,7 @@
 //! Up to `MAX_SESSIONS` sessions at once, at most one per peer and direction. Either side
 //! can end a session; the host releases held keys.
 
+use crate::access::{Access, Check};
 use crate::audit::{AuditLog, Event, Peer};
 use crate::identity::device_id_for;
 use crate::input::{InputEvent, InputGate, MAX_EVENTS_PER_BATCH};
@@ -33,11 +36,41 @@ const PEER_SILENT_LIMIT: Duration = Duration::from_secs(20);
 const DECISION_WAIT: Duration = Duration::from_secs(75);
 pub const MAX_SESSIONS: usize = 10;
 
+/// A password in transit. Never printed: `Debug` shows only that one is present.
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(***)")
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0);
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "t", rename_all = "camelCase")]
 enum Msg {
-    Request { control: bool },
-    Answer { allowed: bool },
+    Request {
+        control: bool,
+        /// The host's access password, if the controller's user typed one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<Secret>,
+    },
+    Answer {
+        allowed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// Controller asks for the host's card details (wallpaper thumbnail).
+    Info,
+    /// Host reply; when `thumbnail` is true, the next frame is the JPEG bytes.
+    InfoReply { thumbnail: bool },
     Offer { sdp: String },
     SdpAnswer { sdp: String },
     Input { events: Vec<InputEvent> },
@@ -80,7 +113,12 @@ pub struct Sessions {
     audit: Arc<AuditLog>,
     notify: Notify,
     pending: Arc<Pending>,
+    access: Arc<Access>,
+    share_wallpaper: ShareFn,
+    thumb_cache: Mutex<Option<(std::time::Instant, Option<Vec<u8>>)>>,
 }
+
+pub type ShareFn = Arc<dyn Fn() -> bool + Send + Sync>;
 
 fn send(writer: &Mutex<ChannelWriter>, m: &Msg) -> Result<(), String> {
     let bytes = serde_json::to_vec(m).map_err(|e| e.to_string())?;
@@ -104,8 +142,44 @@ fn spawn_pinger(writer: Arc<Mutex<ChannelWriter>>, stop: Arc<AtomicBool>) {
 }
 
 impl Sessions {
-    pub fn new(trust: Arc<Mutex<TrustStore>>, audit: Arc<AuditLog>, notify: Notify, pending: Arc<Pending>) -> Self {
-        Self { active: Mutex::new(Default::default()), next_id: AtomicU64::new(1), trust, audit, notify, pending }
+    pub fn new(
+        trust: Arc<Mutex<TrustStore>>,
+        audit: Arc<AuditLog>,
+        notify: Notify,
+        pending: Arc<Pending>,
+        access: Arc<Access>,
+        share_wallpaper: ShareFn,
+    ) -> Self {
+        Self {
+            active: Mutex::new(Default::default()),
+            next_id: AtomicU64::new(1),
+            trust,
+            audit,
+            notify,
+            pending,
+            access,
+            share_wallpaper,
+            thumb_cache: Mutex::new(None),
+        }
+    }
+
+    /// The wallpaper thumbnail this host shares, cached for a minute.
+    fn own_thumbnail(&self) -> Option<Vec<u8>> {
+        if !(self.share_wallpaper)() {
+            return None;
+        }
+        let mut cache = self.thumb_cache.lock().expect("thumb lock");
+        if let Some((at, t)) = cache.as_ref()
+            && at.elapsed() < Duration::from_secs(60)
+        {
+            return t.clone();
+        }
+        #[cfg(windows)]
+        let t = crate::desktop::wallpaper_thumbnail();
+        #[cfg(not(windows))]
+        let t = None;
+        *cache = Some((std::time::Instant::now(), t.clone()));
+        t
     }
 
     pub fn list(&self) -> Vec<SessionInfo> {
@@ -181,8 +255,17 @@ impl Sessions {
         let Ok((mut reader, writer)) = ch.split() else { return };
         let writer = Arc::new(Mutex::new(writer));
         let _ = reader.set_read_timeout(Some(Duration::from_secs(10)));
-        let control = match recv(&mut reader) {
-            Ok(Msg::Request { control }) => control,
+        let (control, password) = match recv(&mut reader) {
+            Ok(Msg::Request { control, password }) => (control, password),
+            Ok(Msg::Info) => {
+                let thumb = self.own_thumbnail();
+                if send(&writer, &Msg::InfoReply { thumbnail: thumb.is_some() }).is_ok()
+                    && let Some(t) = thumb
+                {
+                    let _ = writer.lock().expect("writer lock").send(&t);
+                }
+                return;
+            }
             _ => return, // connection check only, or nothing useful
         };
         let peer_name = self
@@ -195,28 +278,59 @@ impl Sessions {
         let peer = || Peer { device_id: Some(&peer_id), name: Some(&peer_name), address: None };
         self.audit.record(Event::SessionRequested, peer(), Some(if control { "view and control" } else { "view only" }));
 
+        let refuse = |reason: &str| {
+            let _ = send(&writer, &Msg::Answer { allowed: false, reason: Some(reason.to_string()) });
+        };
         if self.has_peer("host", &peer_id) || self.list().len() >= MAX_SESSIONS {
-            let _ = send(&writer, &Msg::Answer { allowed: false });
+            refuse("busy");
             self.audit.record(Event::SessionDenied, peer(), Some("already in a session with this PC, or too many sessions"));
             return;
         }
-        let prompt = SessionPrompt { peer_name: &peer_name, peer_device_id: &peer_id, control };
-        let allowed = self.pending.ask(&self.notify, "session-request", &prompt);
-        if !allowed {
-            let _ = send(&writer, &Msg::Answer { allowed: false });
-            self.audit.record(Event::SessionDenied, peer(), None);
-            return;
-        }
+        let by_password = match password {
+            Some(pw) => match self.access.check(&pw.0) {
+                Check::Allowed => true,
+                Check::Wrong => {
+                    refuse("wrong password");
+                    self.audit.record(Event::SessionDenied, peer(), Some("wrong access password"));
+                    return;
+                }
+                Check::LockedOut => {
+                    refuse("locked");
+                    self.audit.record(Event::SessionDenied, peer(), Some("access password locked after repeated failures"));
+                    return;
+                }
+                Check::NotSet => {
+                    refuse("no password");
+                    self.audit.record(Event::SessionDenied, peer(), Some("access password used but none is set"));
+                    return;
+                }
+            },
+            None => {
+                let prompt = SessionPrompt { peer_name: &peer_name, peer_device_id: &peer_id, control };
+                if !self.pending.ask(&self.notify, "session-request", &prompt) {
+                    refuse("denied");
+                    self.audit.record(Event::SessionDenied, peer(), None);
+                    return;
+                }
+                false
+            }
+        };
         let info = SessionInfo { id: 0, role: "host", peer_name: peer_name.clone(), peer_device_id: peer_id.clone(), control };
         let Some((id, stop)) = self.begin(info, writer.clone(), None) else {
-            let _ = send(&writer, &Msg::Answer { allowed: false });
+            refuse("busy");
             return;
         };
-        if send(&writer, &Msg::Answer { allowed: true }).is_err() {
+        if send(&writer, &Msg::Answer { allowed: true, reason: None }).is_err() {
             self.finish(id, "connection lost");
             return;
         }
-        self.audit.record(Event::SessionStarted, peer(), Some(if control { "view and control" } else { "view only" }));
+        let how = match (control, by_password) {
+            (true, true) => "view and control, allowed by access password",
+            (false, true) => "view only, allowed by access password",
+            (true, false) => "view and control",
+            (false, false) => "view only",
+        };
+        self.audit.record(Event::SessionStarted, peer(), Some(how));
         spawn_pinger(writer.clone(), stop.clone());
 
         let mut gate = InputGate::new(control);
@@ -264,9 +378,37 @@ impl Sessions {
 
     // ---------------- controller ----------------
 
-    /// Controller side: asks a paired host for a session and waits for the person
-    /// there to decide. Returns the session info when allowed.
-    pub fn controller_start(self: &Arc<Self>, ch: Channel<TcpStream>, control: bool) -> Result<SessionInfo, String> {
+    /// Controller side: asks a paired host for its card details. Returns the wallpaper
+    /// thumbnail (a small JPEG), or `None` if the host shares none.
+    pub fn controller_info(&self, ch: Channel<TcpStream>) -> Result<Option<Vec<u8>>, String> {
+        let (mut reader, writer) = ch.split().map_err(|e| e.to_string())?;
+        let writer = Mutex::new(writer);
+        send(&writer, &Msg::Info)?;
+        let _ = reader.set_read_timeout(Some(Duration::from_secs(10)));
+        let thumb = match recv(&mut reader) {
+            Ok(Msg::InfoReply { thumbnail: true }) => {
+                let bytes = reader.recv().map_err(|e| e.to_string())?;
+                #[cfg(windows)]
+                let ok = crate::desktop::is_valid_thumbnail(&bytes);
+                #[cfg(not(windows))]
+                let ok = false;
+                ok.then_some(bytes)
+            }
+            Ok(Msg::InfoReply { thumbnail: false }) => None,
+            _ => return Err("The other PC did not send its details.".into()),
+        };
+        writer.lock().expect("writer lock").shutdown();
+        Ok(thumb)
+    }
+
+    /// Controller side: asks a paired host for a session. Without a password the person
+    /// there must allow it; with the host's access password it starts at once.
+    pub fn controller_start(
+        self: &Arc<Self>,
+        ch: Channel<TcpStream>,
+        control: bool,
+        password: Option<String>,
+    ) -> Result<SessionInfo, String> {
         let peer_key = *ch.peer_public();
         let peer_id = device_id_for(&peer_key);
         let peer_name = self
@@ -282,11 +424,20 @@ impl Sessions {
         }
         let (mut reader, writer) = ch.split().map_err(|e| e.to_string())?;
         let writer = Arc::new(Mutex::new(writer));
-        send(&writer, &Msg::Request { control })?;
+        let password = password.filter(|p| !p.is_empty()).map(Secret);
+        send(&writer, &Msg::Request { control, password })?;
         let _ = reader.set_read_timeout(Some(DECISION_WAIT));
         match recv(&mut reader) {
-            Ok(Msg::Answer { allowed: true }) => {}
-            Ok(Msg::Answer { allowed: false }) => return Err(format!("{peer_name} did not allow the session.")),
+            Ok(Msg::Answer { allowed: true, .. }) => {}
+            Ok(Msg::Answer { allowed: false, reason }) => {
+                return Err(match reason.as_deref() {
+                    Some("wrong password") => format!("Wrong password for {peer_name}."),
+                    Some("locked") => format!("Too many wrong passwords. {peer_name} is not accepting passwords for a minute."),
+                    Some("no password") => format!("{peer_name} has no access password set. Connect without a password and ask the person there to allow it."),
+                    Some("busy") => format!("{peer_name} is already in a session with this PC, or has too many sessions."),
+                    _ => format!("{peer_name} did not allow the session."),
+                });
+            }
             _ => return Err(format!("{peer_name} did not answer.")),
         }
         let info = SessionInfo { id: 0, role: "controller", peer_name: peer_name.clone(), peer_device_id: peer_id.clone(), control };

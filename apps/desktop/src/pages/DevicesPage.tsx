@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "../components/Button";
+import { ConnectDialog } from "../components/ConnectDialog";
 import { Card } from "../components/Card";
 import { EmptyState } from "../components/EmptyState";
 import { StatusPill } from "../components/StatusPill";
@@ -185,20 +186,7 @@ function PairCard({ onPaired, trusted }: { onPaired: () => void; trusted: Truste
 function TrustedList({ devices, onChanged }: { devices: TrustedDevice[]; onChanged: () => void }) {
   const [confirming, setConfirming] = useState<string | null>(null);
   const [checking, setChecking] = useState<string | null>(null);
-  const [connecting, setConnecting] = useState<string | null>(null);
-
-  const connect = async (d: TrustedDevice, control: boolean) => {
-    setConnecting(d.deviceId);
-    setNotice({ kind: "ok", text: `Waiting for the person at ${d.name} to allow the session…` });
-    try {
-      await startSession(d.deviceId, control);
-      setNotice(null); // the viewer opens on its own
-    } catch (e) {
-      setNotice({ kind: "error", text: errorText(e) });
-    } finally {
-      setConnecting(null);
-    }
-  };
+  const [connectTo, setConnectTo] = useState<{ device: TrustedDevice; control: boolean } | null>(null);
   const [notice, setNotice] = useState<Notice>(null);
 
   const remove = async (d: TrustedDevice) => {
@@ -266,10 +254,8 @@ function TrustedList({ devices, onChanged }: { devices: TrustedDevice[]; onChang
                   <span className="inline-flex gap-2">
                     {d.role === "host" && (
                       <>
-                        <Button onClick={() => connect(d, true)} disabled={connecting !== null}>
-                          {connecting === d.deviceId ? "Waiting…" : "Connect"}
-                        </Button>
-                        <Button variant="secondary" onClick={() => connect(d, false)} disabled={connecting !== null}>
+                        <Button onClick={() => setConnectTo({ device: d, control: true })}>Connect</Button>
+                        <Button variant="secondary" onClick={() => setConnectTo({ device: d, control: false })}>
                           View only
                         </Button>
                         <Button variant="ghost" onClick={() => check(d)} disabled={checking !== null}>
@@ -286,6 +272,9 @@ function TrustedList({ devices, onChanged }: { devices: TrustedDevice[]; onChang
         </tbody>
       </table>
       <NoticeLine notice={notice} />
+      {connectTo && (
+        <ConnectDialog device={connectTo.device} control={connectTo.control} onClose={() => setConnectTo(null)} />
+      )}
     </Card>
   );
 }

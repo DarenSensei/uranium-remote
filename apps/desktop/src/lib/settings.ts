@@ -9,6 +9,10 @@ export interface Settings {
   deviceDisplayName: string;
   role: Role;
   theme: Theme;
+  /** Set by the Hosting switch; hosting resumes when the app starts. */
+  hostingEnabled: boolean;
+  /** Let paired PCs show this PC's desktop background as a thumbnail. */
+  shareWallpaper: boolean;
 }
 
 export const MAX_DISPLAY_NAME_CHARS = 64;
@@ -18,6 +22,8 @@ export const DEFAULT_SETTINGS: Settings = {
   deviceDisplayName: "",
   role: "controller",
   theme: "system",
+  hostingEnabled: false,
+  shareWallpaper: true,
 };
 
 // Matches Rust's char::is_control (Unicode general category Cc).

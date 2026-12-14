@@ -32,6 +32,8 @@ pub enum Event {
     SessionDenied,
     SessionStarted,
     SessionEnded,
+    AccessPasswordSet,
+    AccessPasswordRemoved,
 }
 
 #[derive(Serialize)]

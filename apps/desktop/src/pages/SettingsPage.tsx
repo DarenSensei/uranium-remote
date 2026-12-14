@@ -1,10 +1,160 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { TextField } from "../components/TextField";
 import { PageHeader } from "../layout/AppShell";
 import { MAX_DISPLAY_NAME_CHARS, validateDisplayName, type Role, type Settings, type Theme } from "../lib/settings";
-import { inDesktopApp, saveSettings } from "../lib/tauri";
+import {
+  accessPasswordStatus,
+  errorText,
+  getAutostart,
+  inDesktopApp,
+  saveSettings,
+  setAccessPassword,
+  setAutostart,
+} from "../lib/tauri";
+
+type Note = { kind: "ok" | "error"; text: string } | null;
+
+function NoteLine({ note }: { note: Note }) {
+  if (!note) return null;
+  return (
+    <p role="status" className={`mt-3 text-sm ${note.kind === "ok" ? "text-ok" : "text-danger"}`}>
+      {note.text}
+    </p>
+  );
+}
+
+/** Run at Windows sign-in. Saved straight away, separately from the form below. */
+function StartupCard() {
+  const [on, setOn] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<Note>(null);
+  useEffect(() => {
+    getAutostart().then(setOn).catch(() => setOn(false));
+  }, []);
+  const toggle = async (want: boolean) => {
+    setBusy(true);
+    setNote(null);
+    try {
+      setOn(await setAutostart(want));
+    } catch (e) {
+      setNote({ kind: "error", text: errorText(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Card title="Startup">
+      <label className="flex items-start gap-3 text-sm">
+        <input
+          type="checkbox"
+          checked={on}
+          disabled={busy || !inDesktopApp}
+          onChange={(e) => void toggle(e.target.checked)}
+          className="mt-1 accent-[var(--ur-accent)]"
+        />
+        <span>
+          <span className="font-medium text-text">Run Uranium Remote when I sign in to Windows</span>
+          <span className="block text-muted">
+            It opens minimised in the taskbar. If hosting was on when you closed it, hosting turns back on, so paired
+            PCs can reach this PC. You can also turn this off in Task Manager, Startup apps.
+          </span>
+        </span>
+      </label>
+      <NoteLine note={note} />
+    </Card>
+  );
+}
+
+/** Owner-set password that lets paired PCs connect without the Allow prompt. */
+function AccessPasswordCard() {
+  const [isSet, setIsSet] = useState(false);
+  const [pw, setPw] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<Note>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    accessPasswordStatus().then(setIsSet).catch(() => setIsSet(false));
+  }, []);
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    setNote(null);
+    if ([...pw].length < 8) return setError("Use at least 8 characters.");
+    if (pw !== confirm) return setError("The two passwords do not match.");
+    setError(null);
+    setBusy(true);
+    try {
+      setIsSet(await setAccessPassword(pw));
+      setPw("");
+      setConfirm("");
+      setNote({ kind: "ok", text: "Access password saved. Paired PCs that enter it can connect without you pressing Allow." });
+    } catch (err) {
+      setNote({ kind: "error", text: errorText(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const remove = async () => {
+    setBusy(true);
+    setNote(null);
+    try {
+      setIsSet(await setAccessPassword(null));
+      setNote({ kind: "ok", text: "Access password removed. Every session now needs you to press Allow." });
+    } catch (err) {
+      setNote({ kind: "error", text: errorText(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card title="Unattended access">
+      <p className="text-sm text-text">
+        Status: <span className="font-medium">{isSet ? "Password set" : "Off (every session needs Allow)"}</span>
+      </p>
+      <p className="mt-1 text-sm text-muted">
+        Only PCs already paired with this one can use the password. A banner still shows on this PC during every
+        session, and each one is recorded in the activity log. The password is stored only as a protected hash.
+      </p>
+      <form onSubmit={save} className="mt-4 flex flex-wrap items-end gap-3">
+        <TextField
+          label={isSet ? "New password" : "Password"}
+          type="password"
+          autoComplete="new-password"
+          value={pw}
+          maxLength={128}
+          onChange={(e) => {
+            setPw(e.target.value);
+            if (error) setError(null);
+          }}
+          error={error}
+          className="w-64"
+        />
+        <TextField
+          label="Confirm password"
+          type="password"
+          autoComplete="new-password"
+          value={confirm}
+          maxLength={128}
+          onChange={(e) => setConfirm(e.target.value)}
+          className="w-64"
+        />
+        <Button type="submit" disabled={busy || !pw || !inDesktopApp}>
+          {isSet ? "Change password" : "Set password"}
+        </Button>
+        {isSet && (
+          <Button type="button" variant="danger" onClick={() => void remove()} disabled={busy}>
+            Remove password
+          </Button>
+        )}
+      </form>
+      <NoteLine note={note} />
+    </Card>
+  );
+}
 
 const ROLES: { value: Role; label: string; hint: string }[] = [
   { value: "controller", label: "Controller", hint: "This computer gives support to others." },
@@ -53,7 +203,7 @@ export function SettingsPage({ settings, version, onSaved }: SettingsPageProps) 
 
   return (
     <>
-      <PageHeader title="Settings" description="Settings are stored only on this computer. No passwords or keys are kept here." />
+      <PageHeader title="Settings" description="Settings are stored only on this computer. Passwords and keys are kept only in protected storage." />
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         <Card title="Device">
           <TextField
@@ -91,6 +241,23 @@ export function SettingsPage({ settings, version, onSaved }: SettingsPageProps) 
               ))}
             </div>
           </fieldset>
+        </Card>
+
+        <Card title="Privacy">
+          <label className="flex items-start gap-3 text-sm">
+            <input
+              type="checkbox"
+              checked={draft.shareWallpaper}
+              onChange={(e) => setDraft({ ...draft, shareWallpaper: e.target.checked })}
+              className="mt-1 accent-[var(--ur-accent)]"
+            />
+            <span>
+              <span className="font-medium text-text">Show my desktop background to paired PCs</span>
+              <span className="block text-muted">
+                Paired PCs see a small picture of this PC's background image on their Dashboard. Never a screenshot.
+              </span>
+            </span>
+          </label>
         </Card>
 
         <Card title="Appearance">
@@ -132,9 +299,14 @@ export function SettingsPage({ settings, version, onSaved }: SettingsPageProps) 
         </div>
       </form>
 
+      <div className="mt-8 flex flex-col gap-4">
+        <StartupCard />
+        <AccessPasswordCard />
+      </div>
+
       <Card title="About" className="mt-8">
         <p className="text-sm text-text">Uranium Remote {version}</p>
-        <p className="mt-1 text-sm text-muted">Private Windows remote support. Remote sessions are not enabled in this version.</p>
+        <p className="mt-1 text-sm text-muted">Private Windows remote support for your own PCs and customers.</p>
       </Card>
     </>
   );

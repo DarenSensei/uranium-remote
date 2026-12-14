@@ -20,6 +20,11 @@ fn main() {
             "viewer_input",
             "end_session",
             "session_status",
+            "get_autostart",
+            "set_autostart",
+            "access_password_status",
+            "set_access_password",
+            "device_thumbnail",
         ])),
     )
     .expect("failed to run tauri build script");

@@ -563,6 +563,8 @@ mod tests {
         lan: Arc<Lan>,
         sessions: Arc<Sessions>,
         trust: Arc<Mutex<TrustStore>>,
+        access: Arc<crate::access::Access>,
+        answer: Arc<std::sync::atomic::AtomicBool>,
         _dir: tempfile::TempDir,
     }
 
@@ -575,10 +577,13 @@ mod tests {
         let audit = Arc::new(AuditLog::new(dir.path()));
         let slot: Arc<Mutex<Option<Arc<Pending>>>> = Arc::new(Mutex::new(None));
         let slot2 = slot.clone();
+        let answer_flag = Arc::new(std::sync::atomic::AtomicBool::new(answer));
+        let answer_now = answer_flag.clone();
         let notify: Notify = Arc::new(move |event, payload| {
             if event == "pairing-request" || event == "pairing-code" || event == "session-request" {
                 let id = payload["requestId"].as_u64().unwrap();
                 let pending = slot2.lock().unwrap().clone().unwrap();
+                let answer = answer_now.load(std::sync::atomic::Ordering::SeqCst);
                 thread::spawn(move || {
                     thread::sleep(Duration::from_millis(20));
                     pending.answer(id, answer);
@@ -586,11 +591,13 @@ mod tests {
             }
         });
         let pending = Arc::new(Pending::default());
-        let sessions = Arc::new(Sessions::new(trust.clone(), audit.clone(), notify.clone(), pending.clone()));
+        let access = Arc::new(crate::access::Access::load(dir.path()));
+        let sessions =
+            Arc::new(Sessions::new(trust.clone(), audit.clone(), notify.clone(), pending.clone(), access.clone(), Arc::new(|| false)));
         let sessions_keep = sessions.clone();
         let lan = Arc::new(Lan::new(identity, trust.clone(), audit, notify, Arc::new(move || name.to_string()), pending, sessions));
         *slot.lock().unwrap() = Some(lan.pending.clone());
-        Side { lan, sessions: sessions_keep, trust, _dir: dir }
+        Side { lan, sessions: sessions_keep, trust, access, answer: answer_flag, _dir: dir }
     }
 
     fn free_port() -> u16 {
@@ -664,7 +671,7 @@ mod tests {
         let host_id = controller.trust.lock().unwrap().list()[0].device_id.clone();
 
         let ch = controller.lan.connect_paired(&host_id).unwrap();
-        let info = controller.sessions.controller_start(ch, false).unwrap();
+        let info = controller.sessions.controller_start(ch, false, None).unwrap();
         assert_eq!(info.role, "controller");
         assert!(!info.control);
         thread::sleep(Duration::from_millis(200));
@@ -673,7 +680,7 @@ mod tests {
 
         // Only one session per PC pair and direction.
         let ch2 = controller.lan.connect_paired(&host_id).unwrap();
-        assert!(controller.sessions.controller_start(ch2, false).is_err());
+        assert!(controller.sessions.controller_start(ch2, false, None).is_err());
 
         controller.sessions.end(info.id, "test done");
         thread::sleep(Duration::from_millis(500));
@@ -688,6 +695,46 @@ mod tests {
         let ctrl2 = side("Technician PC", true);
         ctrl2.lan.pair_with(format!("127.0.0.1:{port2}").parse().unwrap(), None).unwrap_err_or_pairing_rejected();
         host2.lan.stop_hosting();
+    }
+
+    #[test]
+    fn access_password_skips_prompt_and_wrong_one_is_refused() {
+        let host = side("Customer PC", true);
+        let controller = side("Technician PC", true);
+        let port = free_port();
+        host.lan.start_on(format!("127.0.0.1:{port}").parse().unwrap(), false).unwrap();
+        controller.lan.pair_with(format!("127.0.0.1:{port}").parse().unwrap(), None).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        let host_id = controller.trust.lock().unwrap().list()[0].device_id.clone();
+        // From now on the host user would press Deny on any prompt.
+        host.answer.store(false, std::sync::atomic::Ordering::SeqCst);
+
+        // No password set on the host: a password is refused.
+        let ch = controller.lan.connect_paired(&host_id).unwrap();
+        let e = controller.sessions.controller_start(ch, false, Some("letmein123".into())).unwrap_err();
+        assert!(e.contains("no access password"), "{e}");
+
+        host.access.set(Some("letmein123")).unwrap();
+        let ch = controller.lan.connect_paired(&host_id).unwrap();
+        let e = controller.sessions.controller_start(ch, false, Some("wrongpass1".into())).unwrap_err();
+        assert!(e.contains("Wrong password"), "{e}");
+
+        // Without a password the prompt is still used (and denied here).
+        let ch = controller.lan.connect_paired(&host_id).unwrap();
+        assert!(controller.sessions.controller_start(ch, false, None).is_err());
+
+        // The right password starts the session with no prompt.
+        let ch = controller.lan.connect_paired(&host_id).unwrap();
+        let info = controller.sessions.controller_start(ch, false, Some("letmein123".into())).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(host.sessions.list().len(), 1, "host shows the session");
+        controller.sessions.end(info.id, "test done");
+        thread::sleep(Duration::from_millis(300));
+
+        // Info request: this host shares no wallpaper in tests.
+        let ch = controller.lan.connect_paired(&host_id).unwrap();
+        assert_eq!(controller.sessions.controller_info(ch).unwrap(), None);
+        host.lan.stop_hosting();
     }
 
     trait RejectedExt {

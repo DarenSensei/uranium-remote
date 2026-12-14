@@ -22,3 +22,7 @@ apps/desktop/src-tauri/gen/schemas/
 *.log
 Thumbs.db
 .DS_Store
+
+# TypeScript build info
+*.tsbuildinfo
+

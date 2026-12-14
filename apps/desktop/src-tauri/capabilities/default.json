@@ -22,6 +22,11 @@
     "allow-viewer-offer",
     "allow-viewer-input",
     "allow-end-session",
-    "allow-session-status"
+    "allow-session-status",
+    "allow-get-autostart",
+    "allow-set-autostart",
+    "allow-access-password-status",
+    "allow-set-access-password",
+    "allow-device-thumbnail"
   ]
 }

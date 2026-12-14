@@ -1,18 +1,12 @@
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
+import { ConnectDialog } from "../components/ConnectDialog";
+import { DeviceThumb } from "../components/DeviceThumb";
 import { StatusPill } from "../components/StatusPill";
 import { PageHeader, type PageId } from "../layout/AppShell";
 import { useCallback, useEffect, useState } from "react";
 import type { Role, Settings } from "../lib/settings";
-import {
-  errorText,
-  getDeviceIdentity,
-  listTrusted,
-  onAppEvent,
-  startSession,
-  type DeviceIdentity,
-  type TrustedDevice,
-} from "../lib/tauri";
+import { getDeviceIdentity, listTrusted, onAppEvent, type DeviceIdentity, type TrustedDevice } from "../lib/tauri";
 
 const ROLE_LABEL: Record<Role, string> = {
   controller: "Controller (gives support)",
@@ -20,23 +14,9 @@ const ROLE_LABEL: Record<Role, string> = {
   both: "Controller and host",
 };
 
-/** Saved (paired) PCs with a one-click Connect for the ones this PC can support. */
+/** Saved (paired) PCs as tiles with their desktop background and a Connect button. */
 function SavedDevices({ devices, onNavigate }: { devices: TrustedDevice[]; onNavigate: (p: PageId) => void }) {
-  const [connecting, setConnecting] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
-
-  const connect = async (d: TrustedDevice, control: boolean) => {
-    setConnecting(d.deviceId);
-    setNotice({ kind: "ok", text: `Waiting for the person at ${d.name} to allow the session.` });
-    try {
-      await startSession(d.deviceId, control);
-      setNotice(null); // the viewer opens on its own
-    } catch (e) {
-      setNotice({ kind: "error", text: errorText(e) });
-    } finally {
-      setConnecting(null);
-    }
-  };
+  const [connect, setConnect] = useState<{ device: TrustedDevice; control: boolean } | null>(null);
 
   return (
     <Card title="Saved devices" className="mt-4">
@@ -46,34 +26,29 @@ function SavedDevices({ devices, onNavigate }: { devices: TrustedDevice[]; onNav
           <Button onClick={() => onNavigate("devices")}>Connect to a PC</Button>
         </div>
       ) : (
-        <ul className="divide-y divide-border">
+        <ul className="grid grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-4">
           {devices.map((d) => (
-            <li key={d.deviceId} className="flex items-center gap-4 py-2">
-              <div className="min-w-0 flex-1">
+            <li key={d.deviceId} className="flex flex-col gap-2 rounded-lg border border-border p-3">
+              <DeviceThumb deviceId={d.deviceId} name={d.name} refresh={d.role === "host"} />
+              <div className="min-w-0">
                 <p className="truncate text-sm font-medium text-text">{d.name}</p>
                 <p className="font-mono text-xs text-muted">{d.deviceId}</p>
               </div>
               {d.role === "host" ? (
-                <span className="inline-flex gap-2">
-                  <Button onClick={() => connect(d, true)} disabled={connecting !== null}>
-                    {connecting === d.deviceId ? "Waiting..." : "Connect"}
-                  </Button>
-                  <Button variant="secondary" onClick={() => connect(d, false)} disabled={connecting !== null}>
+                <div className="flex gap-2">
+                  <Button onClick={() => setConnect({ device: d, control: true })}>Connect</Button>
+                  <Button variant="secondary" onClick={() => setConnect({ device: d, control: false })}>
                     View only
                   </Button>
-                </span>
+                </div>
               ) : (
-                <span className="text-xs text-muted">Can ask to support this PC</span>
+                <p className="text-xs text-muted">Can ask to support this PC</p>
               )}
             </li>
           ))}
         </ul>
       )}
-      {notice && (
-        <p role="status" className={`mt-3 text-sm ${notice.kind === "error" ? "text-danger" : "text-muted"}`}>
-          {notice.text}
-        </p>
-      )}
+      {connect && <ConnectDialog device={connect.device} control={connect.control} onClose={() => setConnect(null)} />}
     </Card>
   );
 }
@@ -135,12 +110,6 @@ export function DashboardPage({
         </Card>
       </div>
       <SavedDevices devices={devices} onNavigate={onNavigate} />
-      <Card title="Get started" className="mt-4">
-        <div className="flex gap-3">
-          <Button onClick={() => onNavigate("settings")}>Name this device</Button>
-          <Button variant="secondary" onClick={() => onNavigate("devices")}>View devices</Button>
-        </div>
-      </Card>
     </>
   );
 }

@@ -5,7 +5,10 @@
 //! discovery and pairing ("pair once"). Screen capture and input control are not
 //! wired into the app yet (Sprint 3).
 
+mod access;
 mod audit;
+#[cfg(windows)]
+mod desktop;
 mod identity;
 mod input;
 mod lan;
@@ -34,6 +37,8 @@ struct AppState {
     audit: Arc<audit::AuditLog>,
     lan: Arc<lan::Lan>,
     sessions: Arc<session::Sessions>,
+    access: Arc<access::Access>,
+    thumbs_dir: PathBuf,
 }
 
 /// Held for the app's lifetime so buffered log lines are flushed on exit.
@@ -61,7 +66,9 @@ fn save_settings(
     new_settings: settings::Settings,
     state: tauri::State<'_, AppState>,
 ) -> Result<settings::Settings, String> {
-    let validated = new_settings.validated().map_err(|e| e.to_string())?;
+    let mut validated = new_settings.validated().map_err(|e| e.to_string())?;
+    // The Hosting switch owns this field; a Settings form opened earlier must not undo it.
+    validated.hosting_enabled = state.settings.lock().expect("settings lock poisoned").hosting_enabled;
     settings::save(&state.settings_path, &validated).map_err(|e| {
         tracing::error!(error = %e, "failed to save settings");
         "Settings could not be saved. Details are in the app log.".to_string()
@@ -87,7 +94,98 @@ fn hosting_status(state: tauri::State<'_, AppState>) -> lan::HostingStatus {
 
 #[tauri::command]
 fn set_hosting(enabled: bool, state: tauri::State<'_, AppState>) -> Result<lan::HostingStatus, String> {
-    if enabled { state.lan.start_hosting(hosting_port()) } else { Ok(state.lan.stop_hosting()) }
+    let status = if enabled { state.lan.start_hosting(hosting_port())? } else { state.lan.stop_hosting() };
+    // Remember the choice so hosting resumes when the app starts again.
+    let mut s = state.settings.lock().expect("settings lock poisoned");
+    if s.hosting_enabled != enabled {
+        s.hosting_enabled = enabled;
+        if let Err(e) = settings::save(&state.settings_path, &s) {
+            tracing::warn!(error = %e, "could not remember the hosting choice");
+        }
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+fn get_autostart() -> bool {
+    #[cfg(windows)]
+    return desktop::autostart_enabled();
+    #[cfg(not(windows))]
+    false
+}
+
+#[tauri::command]
+fn set_autostart(enabled: bool) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        desktop::set_autostart(enabled)?;
+        tracing::info!(enabled, "start at sign-in changed");
+        Ok(desktop::autostart_enabled())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        Err("Only available on Windows.".into())
+    }
+}
+
+#[tauri::command]
+fn access_password_status(state: tauri::State<'_, AppState>) -> bool {
+    state.access.is_set()
+}
+
+/// Sets (or with `None`, removes) the access password for unattended sessions.
+#[tauri::command]
+async fn set_access_password(password: Option<String>, state: tauri::State<'_, AppState>) -> Result<bool, String> {
+    let (access, audit) = (state.access.clone(), state.audit.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut password = password;
+        let r = access.set(password.as_deref());
+        if let Some(p) = password.as_mut() {
+            zeroize::Zeroize::zeroize(p);
+        }
+        r.map_err(|e| {
+            tracing::warn!(error = %e, "access password not changed");
+            e
+        })?;
+        let none = audit::Peer { device_id: None, name: None, address: None };
+        if access.is_set() {
+            audit.record(audit::Event::AccessPasswordSet, none, None);
+        } else {
+            audit.record(audit::Event::AccessPasswordRemoved, none, None);
+        }
+        Ok(access.is_set())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// A paired host's wallpaper thumbnail (JPEG bytes). With `refresh`, asks the host for a
+/// new one and keeps it; otherwise returns the kept copy, if any.
+#[tauri::command]
+async fn device_thumbnail(device_id: String, refresh: bool, state: tauri::State<'_, AppState>) -> Result<Option<Vec<u8>>, String> {
+    let digits = lan::normalize_device_id(&device_id).ok_or("Not a Device ID.")?;
+    let path = state.thumbs_dir.join(format!("{digits}.jpg"));
+    if !refresh {
+        return Ok(std::fs::read(&path).ok());
+    }
+    let (lan, sessions) = (state.lan.clone(), state.sessions.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let ch = lan.connect_paired(&device_id)?;
+        let thumb = sessions.controller_info(ch)?;
+        match &thumb {
+            Some(t) => {
+                let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
+                let _ = std::fs::write(&path, t);
+            }
+            None => {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+        Ok(thumb)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Developer builds only: `URANIUM_PORT` lets several test copies host on one PC.
@@ -157,12 +255,13 @@ async fn test_connection(device_id: String, state: tauri::State<'_, AppState>) -
 async fn start_session(
     device_id: String,
     control: bool,
+    password: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> Result<session::SessionInfo, String> {
     let (lan, sessions) = (state.lan.clone(), state.sessions.clone());
     tauri::async_runtime::spawn_blocking(move || {
         let ch = lan.connect_paired(&device_id)?;
-        sessions.controller_start(ch, control)
+        sessions.controller_start(ch, control, password)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -249,11 +348,14 @@ pub fn run() {
 
             let handle = app.handle().clone();
             let notify: lan::Notify = Arc::new(move |event, payload| {
-                match handle.emit(event, payload) {
+                match handle.emit(event, payload.clone()) {
                     Ok(()) => tracing::debug!(event, "ui event sent"),
                     Err(e) => tracing::error!(error = %e, event, "could not send ui event"),
                 }
-                if event == "pairing-request" || event == "session-request" {
+                // Also on a hosted session that started without a prompt (access password), so
+                // the person at this PC always sees the session banner.
+                let hosted_start = event == "session-started" && payload.get("role").and_then(|r| r.as_str()) == Some("host");
+                if event == "pairing-request" || event == "session-request" || hosted_start {
                     // A pairing request must be seen: bring the window forward. Done on
                     // its own thread so window calls can never hold up the protocol.
                     let h = handle.clone();
@@ -271,8 +373,18 @@ pub fn run() {
                 trust::clean_name(&name_settings.lock().expect("settings lock").device_display_name)
             });
             let pending = Arc::new(lan::Pending::default());
-            let sessions =
-                Arc::new(session::Sessions::new(trust.clone(), audit.clone(), notify.clone(), pending.clone()));
+            let access = Arc::new(access::Access::load(&data_dir));
+            let share_settings = settings.clone();
+            let share: session::ShareFn =
+                Arc::new(move || share_settings.lock().expect("settings lock").share_wallpaper);
+            let sessions = Arc::new(session::Sessions::new(
+                trust.clone(),
+                audit.clone(),
+                notify.clone(),
+                pending.clone(),
+                access.clone(),
+                share,
+            ));
             let lan = Arc::new(lan::Lan::new(
                 identity.clone(),
                 trust.clone(),
@@ -283,7 +395,23 @@ pub fn run() {
                 sessions.clone(),
             ));
 
-            app.manage(AppState { settings, settings_path, identity, trust, audit, lan, sessions });
+            let resume_hosting = settings.lock().expect("settings lock").hosting_enabled;
+            if resume_hosting {
+                match lan.start_hosting(hosting_port()) {
+                    Ok(_) => tracing::info!("hosting resumed"),
+                    Err(e) => tracing::warn!(error = %e, "could not resume hosting"),
+                }
+            }
+            let thumbs_dir = data_dir.join("thumbs");
+            app.manage(AppState { settings, settings_path, identity, trust, audit, lan, sessions, access, thumbs_dir });
+
+            // Started by Windows at sign-in: open minimised in the taskbar (never hidden).
+            #[cfg(windows)]
+            if std::env::args().any(|a| a == desktop::AUTOSTART_ARG)
+                && let Some(w) = app.get_webview_window("main")
+            {
+                let _ = w.minimize();
+            }
 
             tracing::info!(version = %app.package_info().version, "Uranium Remote started");
             Ok(())
@@ -305,7 +433,12 @@ pub fn run() {
             viewer_offer,
             viewer_input,
             end_session,
-            session_status
+            session_status,
+            get_autostart,
+            set_autostart,
+            access_password_status,
+            set_access_password,
+            device_thumbnail
         ])
         .run(tauri::generate_context!())
         .expect("error while running Uranium Remote");

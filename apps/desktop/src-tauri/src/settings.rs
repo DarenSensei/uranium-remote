@@ -2,7 +2,7 @@
 //!
 //! Settings live in a JSON file in the per-user app config folder
 //! (`%APPDATA%\com.uraniumremote.desktop\settings.json`). This file must never hold
-//! secrets: keys, tokens and passwords go to DPAPI-protected storage in a later sprint.
+//! secrets: keys and the access-password hash live in DPAPI-protected files instead.
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -41,6 +41,10 @@ pub struct Settings {
     pub device_display_name: String,
     pub role: Role,
     pub theme: Theme,
+    /// Accept connections again when the app starts (set by the Hosting switch).
+    pub hosting_enabled: bool,
+    /// Let paired PCs show this PC's desktop background as a small thumbnail.
+    pub share_wallpaper: bool,
 }
 
 impl Default for Settings {
@@ -50,6 +54,8 @@ impl Default for Settings {
             device_display_name: String::new(),
             role: Role::default(),
             theme: Theme::default(),
+            hosting_enabled: false,
+            share_wallpaper: true,
         }
     }
 }

@@ -165,9 +165,39 @@ export type InputEvent =
   | { k: "key"; vk: number; down: boolean }
   | { k: "text"; text: string };
 
-export async function startSession(deviceId: string, control: boolean): Promise<SessionInfo> {
+/** With the host's access password the session starts without the Allow prompt. */
+export async function startSession(deviceId: string, control: boolean, password?: string): Promise<SessionInfo> {
   if (!inDesktopApp) desktopOnly();
-  return invoke<SessionInfo>("start_session", { deviceId, control });
+  return invoke<SessionInfo>("start_session", { deviceId, control, password: password || null });
+}
+
+export async function getAutostart(): Promise<boolean> {
+  if (!inDesktopApp) return false;
+  return invoke<boolean>("get_autostart");
+}
+
+export async function setAutostart(enabled: boolean): Promise<boolean> {
+  if (!inDesktopApp) desktopOnly();
+  return invoke<boolean>("set_autostart", { enabled });
+}
+
+export async function accessPasswordStatus(): Promise<boolean> {
+  if (!inDesktopApp) return false;
+  return invoke<boolean>("access_password_status");
+}
+
+/** Sets the access password, or removes it with null. Returns whether one is set. */
+export async function setAccessPassword(password: string | null): Promise<boolean> {
+  if (!inDesktopApp) desktopOnly();
+  return invoke<boolean>("set_access_password", { password });
+}
+
+/** A paired host's wallpaper thumbnail as an object URL, or null. */
+export async function deviceThumbnail(deviceId: string, refresh: boolean): Promise<string | null> {
+  if (!inDesktopApp) return null;
+  const bytes = await invoke<number[] | null>("device_thumbnail", { deviceId, refresh });
+  if (!bytes || bytes.length === 0) return null;
+  return URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "image/jpeg" }));
 }
 
 export async function viewerOffer(sessionId: number, sdp: string): Promise<string> {

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-device-thumbnail"
+description = "Enables the device_thumbnail command without any pre-configured scope."
+commands.allow = ["device_thumbnail"]
+
+[[permission]]
+identifier = "deny-device-thumbnail"
+description = "Denies the device_thumbnail command without any pre-configured scope."
+commands.deny = ["device_thumbnail"]
