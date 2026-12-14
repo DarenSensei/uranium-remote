@@ -1,10 +1,11 @@
 //! Host screen capture and H.264 encoding (Sprint 3, task S3-2). From spikes P2 and P3.
 //!
-//! - Captures the primary monitor with DXGI Desktop Duplication.
+//! - Captures the primary monitor with Windows Graphics Capture, which includes the
+//!   mouse pointer and shows Windows' own capture border on the host. Falls back to DXGI
+//!   Desktop Duplication (no pointer) if WGC cannot start.
 //! - Converts BGRA to NV12 and encodes with the Windows built-in H.264 encoder
 //!   (Baseline profile, low latency). No third-party codec is shipped.
-//! - Caps the rate at 30 fps. When the screen does not change, the last frame is sent
-//!   again once a second so a viewer that missed a keyframe recovers.
+//! - Caps the rate at 60 fps. Frames are only produced when the screen changes.
 //! - Frames are only kept in memory long enough to encode and send. Nothing is saved.
 
 #![cfg(windows)]
@@ -19,11 +20,18 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::Interface;
+use windows_capture::capture::{Context, GraphicsCaptureApiHandler};
 use windows_capture::dxgi_duplication_api::{DxgiDuplicationApi, DxgiDuplicationFormat, Error as DxgiError};
+use windows_capture::frame::Frame;
+use windows_capture::graphics_capture_api::InternalCaptureControl;
 use windows_capture::monitor::Monitor;
+use windows_capture::settings::{
+    ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings, MinimumUpdateIntervalSettings,
+    SecondaryWindowSettings, Settings,
+};
 
-pub const FPS: u32 = 30;
-pub const BITRATE: u32 = 4_000_000;
+pub const FPS: u32 = 60;
+pub const BITRATE: u32 = 8_000_000;
 const KEYFRAME_SECS: u32 = 2;
 const REPEAT_AFTER: Duration = Duration::from_secs(1);
 
@@ -36,6 +44,10 @@ struct Encoder {
     mft: IMFTransform,
     index: i64,
 }
+
+// SAFETY: the encoder is created and used inside the multithreaded COM apartment and is
+// only ever used by one thread at a time (it moves with the capture handler).
+unsafe impl Send for Encoder {}
 
 impl Encoder {
     unsafe fn media_type(subtype: &windows::core::GUID, w: usize, h: usize) -> windows::core::Result<IMFMediaType> {
@@ -160,14 +172,115 @@ pub fn capture_and_encode(tx: Sender<EncodedFrame>, stop: Arc<AtomicBool>, keyfr
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(|e| format!("Media Foundation: {e}"))?;
     }
-    let result = run(tx, &stop, &keyframe);
+    let result = match run_wgc(tx.clone(), stop.clone(), keyframe.clone()) {
+        Ok(()) => Ok(()),
+        Err(e) if !stop.load(Ordering::Relaxed) => {
+            tracing::warn!(error = %e, "Windows Graphics Capture unavailable; using DXGI (no pointer)");
+            run_dxgi(tx, &stop, &keyframe)
+        }
+        Err(_) => Ok(()),
+    };
     unsafe {
         let _ = MFShutdown();
     }
     result
 }
 
-fn run(tx: Sender<EncodedFrame>, stop: &AtomicBool, keyframe: &AtomicBool) -> Result<(), String> {
+/// Shared state handed to the WGC callback.
+#[derive(Clone)]
+struct WgcFlags {
+    tx: Sender<EncodedFrame>,
+    stop: Arc<AtomicBool>,
+    keyframe: Arc<AtomicBool>,
+}
+
+struct WgcStream {
+    flags: WgcFlags,
+    scratch: Vec<u8>,
+    cropped: Vec<u8>,
+    nv12: Vec<u8>,
+    encoder: Option<(Encoder, usize, usize)>,
+    last_sent: Instant,
+    frames: u64,
+    total_ms: f64,
+}
+
+impl GraphicsCaptureApiHandler for WgcStream {
+    type Flags = WgcFlags;
+    type Error = String;
+
+    fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
+        Ok(Self {
+            flags: ctx.flags,
+            scratch: Vec::new(),
+            cropped: Vec::new(),
+            nv12: Vec::new(),
+            encoder: None,
+            last_sent: Instant::now() - Duration::from_secs(1),
+            frames: 0,
+            total_ms: 0.0,
+        })
+    }
+
+    fn on_frame_arrived(&mut self, frame: &mut Frame, control: InternalCaptureControl) -> Result<(), Self::Error> {
+        if self.flags.stop.load(Ordering::Relaxed) {
+            control.stop();
+            return Ok(());
+        }
+        if self.last_sent.elapsed() < Duration::from_micros(1_000_000 / FPS as u64 - 1500) {
+            return Ok(());
+        }
+        let t = Instant::now();
+        let buf = frame.buffer().map_err(|e| format!("frame: {e}"))?;
+        let (src_w, src_h) = (buf.width() as usize, buf.height() as usize);
+        let (w, h) = (src_w & !1, src_h & !1);
+        let bytes = buf.as_nopadding_buffer(&mut self.scratch);
+        crop_even(bytes, src_w, w, h, &mut self.cropped);
+        if self.encoder.as_ref().is_none_or(|(_, ew, eh)| (*ew, *eh) != (w, h)) {
+            self.encoder = Some((Encoder::new(w, h).map_err(|e| format!("H.264 encoder: {e}"))?, w, h));
+            self.nv12 = vec![0u8; w * h * 3 / 2];
+            tracing::info!(width = w, height = h, fps = FPS, "screen stream started (WGC)");
+        }
+        bgra_to_nv12(&self.cropped, w, h, &mut self.nv12);
+        let (enc, _, _) = self.encoder.as_mut().expect("encoder ready");
+        if self.flags.keyframe.swap(false, Ordering::Relaxed) {
+            enc.force_keyframe();
+        }
+        let data = enc.encode(&self.nv12).map_err(|e| format!("encode: {e}"))?;
+        self.last_sent = Instant::now();
+        self.frames += 1;
+        self.total_ms += t.elapsed().as_secs_f64() * 1000.0;
+        if self.frames % 1800 == 0 {
+            tracing::debug!(avg_ms = self.total_ms / self.frames as f64, frames = self.frames, "encode timing");
+        }
+        if !data.is_empty() && self.flags.tx.send(EncodedFrame { captured_at: t, data }).is_err() {
+            control.stop();
+        }
+        Ok(())
+    }
+
+    fn on_closed(&mut self) -> Result<(), Self::Error> {
+        tracing::info!(frames = self.frames, "screen stream stopped (WGC)");
+        Ok(())
+    }
+}
+
+fn run_wgc(tx: Sender<EncodedFrame>, stop: Arc<AtomicBool>, keyframe: Arc<AtomicBool>) -> Result<(), String> {
+    let monitor = Monitor::primary().map_err(|e| format!("no primary monitor: {e}"))?;
+    let settings = Settings::new(
+        monitor,
+        CursorCaptureSettings::WithCursor,
+        DrawBorderSettings::Default, // Windows shows its capture border: a visible sign of sharing
+        SecondaryWindowSettings::Default,
+        MinimumUpdateIntervalSettings::Custom(Duration::from_millis(1)),
+        DirtyRegionSettings::Default,
+        ColorFormat::Bgra8,
+        WgcFlags { tx, stop, keyframe },
+    );
+    WgcStream::start(settings).map_err(|e| format!("{e}"))
+}
+
+fn run_dxgi(tx: Sender<EncodedFrame>, stop: &AtomicBool, keyframe: &AtomicBool) -> Result<(), String> {
     let monitor = Monitor::primary().map_err(|e| format!("no primary monitor: {e}"))?;
     let mut dup = DxgiDuplicationApi::new_options(monitor, &[DxgiDuplicationFormat::Bgra8])
         .map_err(|e| format!("screen capture unavailable: {e}"))?;
