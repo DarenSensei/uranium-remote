@@ -91,7 +91,7 @@ export default function App() {
           Settings could not be loaded, so defaults are shown. {loadError}
         </p>
       )}
-      {page === "dashboard" && <DashboardPage settings={settings} onNavigate={setPage} />}
+      {page === "dashboard" && <DashboardPage settings={settings} activeSessions={sessions.length} onNavigate={setPage} />}
       {page === "devices" && <DevicesPage />}
       {page === "sessions" && <SessionsPage />}
       {page === "settings" && <SettingsPage key={JSON.stringify(settings)} settings={settings} version={version} onSaved={setSettings} />}

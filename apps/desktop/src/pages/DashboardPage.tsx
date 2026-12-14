@@ -2,9 +2,17 @@ import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { StatusPill } from "../components/StatusPill";
 import { PageHeader, type PageId } from "../layout/AppShell";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { Role, Settings } from "../lib/settings";
-import { getDeviceIdentity, listTrusted, type DeviceIdentity } from "../lib/tauri";
+import {
+  errorText,
+  getDeviceIdentity,
+  listTrusted,
+  onAppEvent,
+  startSession,
+  type DeviceIdentity,
+  type TrustedDevice,
+} from "../lib/tauri";
 
 const ROLE_LABEL: Record<Role, string> = {
   controller: "Controller (gives support)",
@@ -12,14 +20,87 @@ const ROLE_LABEL: Record<Role, string> = {
   both: "Controller and host",
 };
 
-export function DashboardPage({ settings, onNavigate }: { settings: Settings; onNavigate: (p: PageId) => void }) {
+/** Saved (paired) PCs with a one-click Connect for the ones this PC can support. */
+function SavedDevices({ devices, onNavigate }: { devices: TrustedDevice[]; onNavigate: (p: PageId) => void }) {
+  const [connecting, setConnecting] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
+  const connect = async (d: TrustedDevice, control: boolean) => {
+    setConnecting(d.deviceId);
+    setNotice({ kind: "ok", text: `Waiting for the person at ${d.name} to allow the session.` });
+    try {
+      await startSession(d.deviceId, control);
+      setNotice(null); // the viewer opens on its own
+    } catch (e) {
+      setNotice({ kind: "error", text: errorText(e) });
+    } finally {
+      setConnecting(null);
+    }
+  };
+
+  return (
+    <Card title="Saved devices" className="mt-4">
+      {devices.length === 0 ? (
+        <div className="flex items-center justify-between gap-4">
+          <p className="text-sm text-muted">No saved devices yet. Connect to a PC once and it is saved here.</p>
+          <Button onClick={() => onNavigate("devices")}>Connect to a PC</Button>
+        </div>
+      ) : (
+        <ul className="divide-y divide-border">
+          {devices.map((d) => (
+            <li key={d.deviceId} className="flex items-center gap-4 py-2">
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-medium text-text">{d.name}</p>
+                <p className="font-mono text-xs text-muted">{d.deviceId}</p>
+              </div>
+              {d.role === "host" ? (
+                <span className="inline-flex gap-2">
+                  <Button onClick={() => connect(d, true)} disabled={connecting !== null}>
+                    {connecting === d.deviceId ? "Waiting..." : "Connect"}
+                  </Button>
+                  <Button variant="secondary" onClick={() => connect(d, false)} disabled={connecting !== null}>
+                    View only
+                  </Button>
+                </span>
+              ) : (
+                <span className="text-xs text-muted">Can ask to support this PC</span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {notice && (
+        <p role="status" className={`mt-3 text-sm ${notice.kind === "error" ? "text-danger" : "text-muted"}`}>
+          {notice.text}
+        </p>
+      )}
+    </Card>
+  );
+}
+
+export function DashboardPage({
+  settings,
+  activeSessions,
+  onNavigate,
+}: {
+  settings: Settings;
+  activeSessions: number;
+  onNavigate: (p: PageId) => void;
+}) {
   const name = settings.deviceDisplayName || "Not named yet";
   const [identity, setIdentity] = useState<DeviceIdentity | null>(null);
-  const [paired, setPaired] = useState(0);
+  const [devices, setDevices] = useState<TrustedDevice[]>([]);
+  const refresh = useCallback(() => {
+    listTrusted().then(setDevices).catch(() => setDevices([]));
+  }, []);
   useEffect(() => {
     getDeviceIdentity().then(setIdentity).catch(() => setIdentity(null));
-    listTrusted().then((d) => setPaired(d.length)).catch(() => setPaired(0));
-  }, []);
+    refresh();
+    const sub = onAppEvent("trusted-changed", refresh);
+    return () => {
+      sub.then((un) => un());
+    };
+  }, [refresh]);
   return (
     <>
       <PageHeader title="Dashboard" description="An overview of this computer and its remote-support status." />
@@ -41,14 +122,19 @@ export function DashboardPage({ settings, onNavigate }: { settings: Settings; on
           </dl>
         </Card>
         <Card title="Remote sessions">
-          <StatusPill status="idle" label="Not connected" />
-          <p className="mt-3 text-sm text-muted">Remote sessions are not available in this version.</p>
+          {activeSessions > 0 ? (
+            <StatusPill status="ok" label={`${activeSessions} active`} />
+          ) : (
+            <StatusPill status="idle" label="Not connected" />
+          )}
+          <p className="mt-3 text-sm text-muted">Up to 10 sessions can run at once. Each opens in its own tab.</p>
         </Card>
         <Card title="Paired devices">
-          <p className="text-lg font-semibold text-text">{paired}</p>
+          <p className="text-lg font-semibold text-text">{devices.length}</p>
           <p className="mt-1 text-sm text-muted">Pair and manage PCs on the Devices page.</p>
         </Card>
       </div>
+      <SavedDevices devices={devices} onNavigate={onNavigate} />
       <Card title="Get started" className="mt-4">
         <div className="flex gap-3">
           <Button onClick={() => onNavigate("settings")}>Name this device</Button>
