@@ -1,0 +1,36 @@
+[package]
+name = "uranium-remote"
+version = "0.1.0"
+description = "Uranium Remote: private Windows remote support desktop app"
+authors = ["Uranium Remote"]
+edition = "2024"
+publish = false
+
+# Versions are locked by the committed Cargo.lock (this is an application, not a library).
+
+[lib]
+# The `_lib` suffix keeps the lib name distinct from the bin name on Windows.
+name = "uranium_remote_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-appender = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+# Size and speed settings for release builds. See https://tauri.app/concept/size/
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
