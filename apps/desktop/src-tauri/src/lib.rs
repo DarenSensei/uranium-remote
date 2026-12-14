@@ -6,9 +6,11 @@
 
 mod identity;
 mod logging;
+mod pairing;
 mod redact;
 mod secure_store;
 mod settings;
+mod trust;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
