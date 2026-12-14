@@ -38,6 +38,14 @@ str0m = { version = "=0.26.0", default-features = false, features = ["wincrypto"
 [dev-dependencies]
 tempfile = "3"
 
+# Test copies are debug builds (for URANIUM_PROFILE); optimise them so video speed is
+# representative. Debug assertions stay on.
+[profile.dev]
+opt-level = 2
+
+[profile.dev.package."*"]
+opt-level = 3
+
 # Size and speed settings for release builds. See https://tauri.app/concept/size/
 [profile.release]
 codegen-units = 1

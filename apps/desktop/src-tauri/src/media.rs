@@ -203,6 +203,7 @@ struct WgcStream {
     last_sent: Instant,
     frames: u64,
     total_ms: f64,
+    window: (Instant, u64, f64),
 }
 
 impl GraphicsCaptureApiHandler for WgcStream {
@@ -219,6 +220,7 @@ impl GraphicsCaptureApiHandler for WgcStream {
             last_sent: Instant::now() - Duration::from_secs(1),
             frames: 0,
             total_ms: 0.0,
+            window: (Instant::now(), 0, 0.0),
         })
     }
 
@@ -250,8 +252,17 @@ impl GraphicsCaptureApiHandler for WgcStream {
         self.last_sent = Instant::now();
         self.frames += 1;
         self.total_ms += t.elapsed().as_secs_f64() * 1000.0;
-        if self.frames % 1800 == 0 {
-            tracing::debug!(avg_ms = self.total_ms / self.frames as f64, frames = self.frames, "encode timing");
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        self.window.1 += 1;
+        self.window.2 += ms;
+        if self.window.0.elapsed() >= Duration::from_secs(10) {
+            let secs = self.window.0.elapsed().as_secs_f64();
+            tracing::info!(
+                fps = format!("{:.1}", self.window.1 as f64 / secs),
+                convert_encode_ms = format!("{:.1}", self.window.2 / self.window.1.max(1) as f64),
+                "video sent"
+            );
+            self.window = (Instant::now(), 0, 0.0);
         }
         if !data.is_empty() && self.flags.tx.send(EncodedFrame { captured_at: t, data }).is_err() {
             control.stop();
