@@ -13,7 +13,7 @@ apps/desktop/src-tauri/gen/schemas/
 *.pem
 
 # Throwaway proof-of-concept code stays local until approved
-spikes/
+/spikes/
 
 # Editors and OS
 .vscode/*
