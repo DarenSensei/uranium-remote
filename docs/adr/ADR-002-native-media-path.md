@@ -1,8 +1,8 @@
 # ADR-002: Native Rust media and input path on the host
 
 - **Date:** 2026-12-14 (updated the same day with spike results)
-- **Status:** Accepted in direction (decision D3). Library choices **proposed** from spikes
-  P1 to P4; awaiting Product Owner confirmation.
+- **Status:** Accepted (decision D3; library choices confirmed by the Product Owner
+  on 2026-12-14 after spikes P1 to P4).
 
 ## Context
 
@@ -14,7 +14,7 @@ A webview can only capture the screen through a browser picker, cannot inject ke
 - On the **controller**, video is received, decoded and displayed by the webview's built-in WebRTC stack.
 - The webview reaches native code only through narrowly scoped Tauri commands.
 
-### Proposed components (from `docs/spikes/SPIKE-RESULTS-P1-P4.md`)
+### Accepted components (from `docs/spikes/SPIKE-RESULTS-P1-P4.md`)
 
 | Concern | Choice | License | Evidence |
 | --- | --- | --- | --- |
