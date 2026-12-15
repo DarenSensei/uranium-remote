@@ -111,7 +111,7 @@ function AccessPasswordCard() {
   };
 
   return (
-    <Card title="Unattended access">
+    <Card title="Access password">
       <p className="text-sm text-text">
         Status: <span className="font-medium">{isSet ? "Password set" : "Off (every session needs Allow)"}</span>
       </p>
@@ -204,6 +204,10 @@ export function SettingsPage({ settings, version, onSaved }: SettingsPageProps) 
   return (
     <>
       <PageHeader title="Settings" description="Settings are stored only on this computer. Passwords and keys are kept only in protected storage." />
+      <div className="mb-4 flex flex-col gap-4">
+        <AccessPasswordCard />
+        <StartupCard />
+      </div>
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         <Card title="Device">
           <TextField
@@ -298,11 +302,6 @@ export function SettingsPage({ settings, version, onSaved }: SettingsPageProps) 
           )}
         </div>
       </form>
-
-      <div className="mt-8 flex flex-col gap-4">
-        <StartupCard />
-        <AccessPasswordCard />
-      </div>
 
       <Card title="About" className="mt-8">
         <p className="text-sm text-text">Uranium Remote {version}</p>
