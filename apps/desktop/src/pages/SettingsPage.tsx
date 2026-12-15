@@ -11,9 +11,12 @@ import {
   getAutostart,
   inDesktopApp,
   internetStatus,
+  onlineStatus,
   saveSettings,
   setInternet,
+  setOnlineServers,
   type InternetStatus,
+  type OnlineStatus,
   setAccessPassword,
   setAutostart,
 } from "../lib/tauri";
@@ -71,8 +74,10 @@ function StartupCard() {
   );
 }
 
-/** Connection server for reaching PCs outside this network (ADR-007). */
+/** Reaching PCs outside this network: built-in free online servers (ADR-008), and
+ * optionally the owner's own connection server (ADR-007). */
 function InternetCard() {
+  const [online, setOnline] = useState<OnlineStatus | null>(null);
   const [status, setStatus] = useState<InternetStatus | null>(null);
   const [link, setLink] = useState("");
   const [code, setCode] = useState("");
@@ -80,7 +85,10 @@ function InternetCard() {
   const [note, setNote] = useState<Note>(null);
 
   useEffect(() => {
-    const tick = () => internetStatus().then(setStatus).catch(() => setStatus(null));
+    const tick = () => {
+      internetStatus().then(setStatus).catch(() => setStatus(null));
+      onlineStatus().then(setOnline).catch(() => setOnline(null));
+    };
     tick();
     const t = window.setInterval(tick, 3000);
     return () => window.clearInterval(t);
@@ -94,7 +102,7 @@ function InternetCard() {
       setStatus(await setInternet(link, code || null));
       setLink("");
       setCode("");
-      setNote({ kind: "ok", text: link.trim() ? "Saved. Connecting to the server..." : "Internet connections turned off." });
+      setNote({ kind: "ok", text: link.trim() ? "Saved. Connecting to the server..." : "Your own server was removed." });
     } catch (err) {
       setNote({ kind: "error", text: errorText(err) });
     } finally {
@@ -105,7 +113,19 @@ function InternetCard() {
     setBusy(true);
     try {
       setStatus(await setInternet("", null));
-      setNote({ kind: "ok", text: "Internet connections turned off. This PC can still be reached on the local network." });
+      setNote({ kind: "ok", text: "Your own server was removed. The built-in online servers still work if they are on." });
+    } catch (err) {
+      setNote({ kind: "error", text: errorText(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleOnline = async (want: boolean) => {
+    setBusy(true);
+    setNote(null);
+    try {
+      setOnline(await setOnlineServers(want));
     } catch (err) {
       setNote({ kind: "error", text: errorText(err) });
     } finally {
@@ -115,19 +135,44 @@ function InternetCard() {
 
   return (
     <Card title="Internet">
-      <div className="flex items-center gap-3">
-        {!status?.configured ? (
-          <StatusPill status="idle" label="Local network only" />
-        ) : status.online ? (
-          <StatusPill status="ok" label={`Online via ${status.server}`} />
+      <label className="flex items-start gap-3 text-sm">
+        <input
+          type="checkbox"
+          checked={online?.enabled ?? false}
+          disabled={busy || !inDesktopApp}
+          onChange={(e) => void toggleOnline(e.target.checked)}
+          className="mt-1 accent-[var(--ur-accent)]"
+        />
+        <span>
+          <span className="font-medium text-text">Connect over the Internet with the built-in online servers</span>
+          <span className="block text-muted">
+            No setup. Free public servers help the two PCs find each other; screens, mouse and keyboard go directly
+            between them and stay end-to-end encrypted. Some strict networks block direct connections: for those,
+            add your own server below.
+          </span>
+        </span>
+      </label>
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        {!online?.enabled ? (
+          <StatusPill status="idle" label="Built-in servers off" />
+        ) : online.online ? (
+          <StatusPill status="ok" label="Online" />
         ) : (
-          <StatusPill status="warn" label={`Connecting to ${status.server}...`} />
+          <StatusPill status="warn" label="Connecting to the online servers..." />
         )}
+        {status?.configured &&
+          (status.online ? (
+            <StatusPill status="ok" label={`Own server: ${status.server}`} />
+          ) : (
+            <StatusPill status="warn" label={`Connecting to ${status.server}...`} />
+          ))}
       </div>
       {status?.configured && !status.online && status.error && <p className="mt-2 text-sm text-danger">{status.error}</p>}
+      <details className="mt-4" open={status?.configured || undefined}>
+        <summary className="cursor-pointer text-sm font-medium text-text">Your own connection server (optional)</summary>
       <p className="mt-2 text-sm text-muted">
-        To reach paired PCs outside this network, paste the server link from your Uranium Remote connection server
-        and its access code. Connections stay end-to-end encrypted; the server only introduces the two PCs.
+        For networks where a direct connection is not possible, paste the server link and access code from your own
+        Uranium Remote connection server. It adds a video relay. The server only introduces the two PCs.
       </p>
       <form onSubmit={save} className="mt-4 flex flex-wrap items-end gap-3">
         <TextField
@@ -156,6 +201,7 @@ function InternetCard() {
           </Button>
         )}
       </form>
+      </details>
       <NoteLine note={note} />
     </Card>
   );

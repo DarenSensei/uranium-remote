@@ -111,6 +111,8 @@ pub struct Lan {
     pairing_busy: Arc<AtomicBool>,
     /// Internet connections through the owner's connection server (ADR-007), if set up.
     internet: std::sync::OnceLock<Arc<crate::net::Net>>,
+    /// Built-in Internet connections through free public servers (ADR-008).
+    public: std::sync::OnceLock<Arc<crate::public::PublicNet>>,
 }
 
 /// Clears the busy flag however a pairing ends.
@@ -180,6 +182,7 @@ impl Lan {
             hosting: Mutex::new(None),
             pairing_busy: Arc::new(AtomicBool::new(false)),
             internet: std::sync::OnceLock::new(),
+            public: std::sync::OnceLock::new(),
         }
     }
 
@@ -263,6 +266,10 @@ impl Lan {
         let _ = self.internet.set(net);
     }
 
+    pub fn set_public(&self, public: Arc<crate::public::PublicNet>) {
+        let _ = self.public.set(public);
+    }
+
     /// Host side: a connection that arrived through the connection server. Handled
     /// exactly like a LAN connection (same pairing approval and session rules).
     pub fn handle_relayed(&self, stream: TcpStream) {
@@ -270,15 +277,22 @@ impl Lan {
         self.host_ctx().handle(stream, addr);
     }
 
+    /// Internet path: the built-in online servers first (no setup), then the owner's own
+    /// connection server if one is set up. `Err("")` means no Internet path is on.
     fn internet_stream(&self, digits: &str) -> Result<TcpStream, String> {
-        match self.internet.get() {
-            Some(net) if net.is_configured() => {
-                let s = net.connect(digits)?;
-                tracing::info!(device_id = %format_device_id(digits), "connected through the connection server");
-                Ok(s)
+        let mut last = String::new();
+        if let Some(p) = self.public.get().filter(|p| p.is_enabled()) {
+            match p.connect(digits) {
+                Ok(s) => return Ok(s),
+                Err(e) => last = e,
             }
-            _ => Err(String::new()),
         }
+        if let Some(net) = self.internet.get().filter(|n| n.is_configured()) {
+            let s = net.connect(digits)?;
+            tracing::info!(device_id = %format_device_id(digits), "connected through the connection server");
+            return Ok(s);
+        }
+        Err(last)
     }
 
     fn host_ctx(&self) -> HostCtx {
@@ -952,6 +966,52 @@ mod tests {
         bad.configure(&link, Some("wrong-code-000000")).unwrap();
         assert!(bad.connect(&host_id.replace(' ', "")).unwrap_err().contains("access code"));
         let _ = child.kill();
+    }
+
+    /// The home-PC flow through the real built-in online servers: pair with the access
+    /// password (nobody at the host), then a session with it. Needs the Internet:
+    /// `cargo test --lib -- --ignored online_servers --nocapture`
+    #[test]
+    #[ignore]
+    fn online_servers_pair_with_password_and_session() {
+        let host = side("Home PC", false); // nobody there: every prompt is denied
+        let controller = side("Work PC", true);
+        for s in [&host, &controller] {
+            let p = crate::public::PublicNet::new(&s.identity);
+            let lan = s.lan.clone();
+            p.set_incoming(Arc::new(move |stream| lan.handle_relayed(stream)));
+            s.lan.set_public(p.clone());
+            p.set_enabled(true);
+        }
+        host.access.set(Some("home-password-1")).unwrap();
+        let t0 = std::time::Instant::now();
+        while !(host.lan.public.get().unwrap().status().online && controller.lan.public.get().unwrap().status().online)
+            && t0.elapsed() < Duration::from_secs(20)
+        {
+            thread::sleep(Duration::from_millis(200));
+        }
+        let host_id = host.identity.device_id();
+
+        // Neither PC is hosting on the LAN, so this can only work through the online servers.
+        let t = std::time::Instant::now();
+        let r = controller.lan.pair_with_target(&host_id, Some("home-password-1")).unwrap();
+        assert!(matches!(r, PairResult::Paired { .. }), "paired through the online servers");
+        println!("paired in {:?} (includes the 5 s LAN search)", t.elapsed());
+        thread::sleep(Duration::from_millis(300));
+
+        let t = std::time::Instant::now();
+        let ch = controller.lan.connect_paired(&host_id).unwrap();
+        let info = controller.sessions.controller_start(ch, false, Some("home-password-1".into())).unwrap();
+        println!("session started in {:?} (includes the 3 s LAN search)", t.elapsed());
+        thread::sleep(Duration::from_millis(800));
+        assert_eq!(host.sessions.list().len(), 1, "host shows the session");
+        controller.sessions.end(info.id, "test done");
+        thread::sleep(Duration::from_millis(1500));
+        assert!(host.sessions.list().is_empty(), "host ends too");
+
+        // A wrong password is refused, through the online servers too.
+        let ch = controller.lan.connect_paired(&host_id).unwrap();
+        assert!(controller.sessions.controller_start(ch, false, Some("wrong-password".into())).is_err());
     }
 
     trait RejectedExt {

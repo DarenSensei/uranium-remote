@@ -30,6 +30,9 @@ getrandom = "0.4.4"
 mdns-sd = "0.22.1"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "bmp"] }
 argon2 = "=0.6.0"
+# Built-in online servers (ADR-008): TLS to public MQTT brokers. ring, not aws-lc (no CMake/NASM).
+rustls = { version = "=0.23.36", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+webpki-roots = "=1.0.4"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }

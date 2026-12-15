@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-online-status"
+description = "Enables the online_status command without any pre-configured scope."
+commands.allow = ["online_status"]
+
+[[permission]]
+identifier = "deny-online-status"
+description = "Denies the online_status command without any pre-configured scope."
+commands.deny = ["online_status"]

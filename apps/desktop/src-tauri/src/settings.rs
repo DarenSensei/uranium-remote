@@ -45,6 +45,8 @@ pub struct Settings {
     pub hosting_enabled: bool,
     /// Let paired PCs show this PC's desktop background as a small thumbnail.
     pub share_wallpaper: bool,
+    /// Be reachable over the Internet through the built-in free public servers (ADR-008).
+    pub use_online_servers: bool,
 }
 
 impl Default for Settings {
@@ -56,6 +58,7 @@ impl Default for Settings {
             theme: Theme::default(),
             hosting_enabled: false,
             share_wallpaper: true,
+            use_online_servers: true,
         }
     }
 }

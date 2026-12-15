@@ -338,7 +338,7 @@ impl Sessions {
         self.audit.record(Event::SessionStarted, peer(), Some(how));
         spawn_pinger(writer.clone(), stop.clone());
 
-        let mut gate = InputGate::new(control);
+        let gate = Arc::new(Mutex::new(InputGate::new(control)));
         let _ = reader.set_read_timeout(Some(PEER_SILENT_LIMIT));
         let reason = loop {
             if stop.load(Ordering::Relaxed) {
@@ -353,7 +353,13 @@ impl Sessions {
                             me.end(id, &why);
                         }
                     });
-                    match start_video(&sdp, bind_ip, stop.clone(), on_end) {
+                    let dc_gate = gate.clone();
+                    let on_input: Box<dyn FnMut(&[u8]) + Send> = Box::new(move |bytes| {
+                        if let Ok(events) = serde_json::from_slice::<Vec<InputEvent>>(bytes) {
+                            dc_gate.lock().expect("input gate").apply(&events[..events.len().min(MAX_EVENTS_PER_BATCH)]);
+                        }
+                    });
+                    match start_video(&sdp, bind_ip, stop.clone(), on_end, on_input) {
                         Ok(answer) => {
                             if send(&writer, &Msg::SdpAnswer { sdp: answer }).is_err() {
                                 break "connection lost".into();
@@ -367,7 +373,7 @@ impl Sessions {
                     }
                 }
                 Ok(Msg::Input { events }) => {
-                    gate.apply(&events[..events.len().min(MAX_EVENTS_PER_BATCH)]);
+                    gate.lock().expect("input gate").apply(&events[..events.len().min(MAX_EVENTS_PER_BATCH)]);
                 }
                 Ok(Msg::End { reason }) => break format!("ended by the other PC ({reason})"),
                 Ok(Msg::Ping) => {}
@@ -376,7 +382,7 @@ impl Sessions {
                 Err(_) => break "connection lost".into(),
             }
         };
-        gate.release_all();
+        gate.lock().expect("input gate").release_all();
         drop(gate);
         self.finish(id, &reason);
     }
@@ -497,11 +503,17 @@ impl Sessions {
 }
 
 #[cfg(windows)]
-fn start_video(sdp: &str, ip: IpAddr, stop: Arc<AtomicBool>, on_end: Box<dyn FnOnce(String) + Send>) -> Result<String, String> {
-    crate::rtc::start(sdp, ip, stop, on_end)
+fn start_video(
+    sdp: &str,
+    ip: IpAddr,
+    stop: Arc<AtomicBool>,
+    on_end: Box<dyn FnOnce(String) + Send>,
+    on_input: Box<dyn FnMut(&[u8]) + Send>,
+) -> Result<String, String> {
+    crate::rtc::start(sdp, ip, stop, on_end, on_input)
 }
 
 #[cfg(not(windows))]
-fn start_video(_: &str, _: IpAddr, _: Arc<AtomicBool>, _: Box<dyn FnOnce(String) + Send>) -> Result<String, String> {
+fn start_video(_: &str, _: IpAddr, _: Arc<AtomicBool>, _: Box<dyn FnOnce(String) + Send>, _: Box<dyn FnMut(&[u8]) + Send>) -> Result<String, String> {
     Err("video needs Windows".into())
 }

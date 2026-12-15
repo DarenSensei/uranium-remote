@@ -27,8 +27,8 @@ function gatheringDone(pc: RTCPeerConnection, ms: number): Promise<void> {
 }
 
 /**
- * Controller view of a remote screen. Video arrives over WebRTC; input goes back over the
- * encrypted session channel. Nothing is recorded.
+ * Controller view of a remote screen. Video arrives over WebRTC; input goes back over a
+ * WebRTC data channel (falling back to the encrypted session channel). Nothing is recorded.
  */
 export function ViewerPage({ session, visible }: { session: SessionInfo; visible: boolean }) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -36,12 +36,21 @@ export function ViewerPage({ session, visible }: { session: SessionInfo; visible
   const [error, setError] = useState<string | null>(null);
   const [quality, setQuality] = useState<Quality | null>(null);
   const queue = useRef<InputEvent[]>([]);
+  /** Direct input path (WebRTC data channel). Falls back to the session channel. */
+  const channel = useRef<RTCDataChannel | null>(null);
   const held = useRef<Set<number>>(new Set());
 
   // WebRTC setup.
   useEffect(() => {
     const pc = new RTCPeerConnection({ iceServers: [] });
     pc.addTransceiver("video", { direction: "recvonly" });
+    if (session.control) {
+      // Mouse and keyboard go directly to the other PC, like the video, instead of
+      // through the session channel (which may run through an online server).
+      const dc = pc.createDataChannel("input", { ordered: true });
+      dc.onopen = () => (channel.current = dc);
+      dc.onclose = () => (channel.current = null);
+    }
     pc.ontrack = (e) => {
       if (videoRef.current) videoRef.current.srcObject = e.streams[0] ?? new MediaStream([e.track]);
     };
@@ -107,7 +116,9 @@ export function ViewerPage({ session, visible }: { session: SessionInfo; visible
     const flush = window.setInterval(() => {
       if (queue.current.length === 0) return;
       const batch = queue.current.splice(0, 200);
-      void viewerInput(session.id, batch).catch(() => {});
+      const dc = channel.current;
+      if (dc && dc.readyState === "open") dc.send(JSON.stringify(batch));
+      else void viewerInput(session.id, batch).catch(() => {});
     }, 16);
     const releaseAll = () => {
       for (const vk of held.current) queue.current.push({ k: "key", vk, down: false });

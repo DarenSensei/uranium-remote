@@ -1,13 +1,13 @@
 //! Host side of the WebRTC video stream (Sprint 3, task S3-3). From spike P1.
 //!
 //! The viewer's offer arrives over the encrypted Noise channel (never over the network
-//! in the clear). The host answers with one host candidate on the LAN address the
-//! controller reached it on. Media is encrypted by WebRTC (DTLS-SRTP) end to end.
+//! in the clear). The host answers with a host candidate on its LAN address and, when a
+//! public STUN server answers, a server-reflexive candidate (its router's public address). Media is encrypted by WebRTC (DTLS-SRTP) end to end.
 
 #![cfg(windows)]
 
 use std::io::ErrorKind;
-use std::net::{IpAddr, UdpSocket};
+use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -39,21 +39,41 @@ pub fn start(
     bind_ip: IpAddr,
     stop: Arc<AtomicBool>,
     on_end: Box<dyn FnOnce(String) + Send>,
+    on_input: Box<dyn FnMut(&[u8]) + Send>,
 ) -> Result<String, String> {
     let offer = SdpOffer::from_sdp_string(&strip_mdns_candidates(offer_sdp)).map_err(|e| format!("bad offer: {e}"))?;
     let mut rtc = RtcConfig::new().build(Instant::now());
-    let socket = UdpSocket::bind((bind_ip, 0)).map_err(|e| format!("could not open a media port: {e}"))?;
-    let local = socket.local_addr().map_err(|e| e.to_string())?;
+    // A tunnel through the built-in online servers arrives on loopback: then listen on
+    // every interface and announce this PC's LAN address as the base.
+    let base_ip = if bind_ip.is_loopback() { primary_ip().unwrap_or(bind_ip) } else { bind_ip };
+    let listen_ip = if bind_ip.is_loopback() { IpAddr::from([0, 0, 0, 0]) } else { bind_ip };
+    let socket = UdpSocket::bind((listen_ip, 0)).map_err(|e| format!("could not open a media port: {e}"))?;
+    let local = SocketAddr::new(base_ip, socket.local_addr().map_err(|e| e.to_string())?.port());
     let cand = Candidate::host(local, "udp").map_err(|e| format!("candidate: {e}"))?;
     rtc.add_local_candidate(cand);
+    // The router's public address for this socket (free public STUN), so a viewer on
+    // another network can reach it directly. Not needed for, and harmless on, a LAN.
+    let public = crate::public::public_address(&socket).filter(|p| p.ip() != base_ip);
+    if let Some(p) = public
+        && let Ok(c) = Candidate::server_reflexive(p, local, "udp")
+    {
+        rtc.add_local_candidate(c);
+    }
     let answer = rtc.sdp_api().accept_offer(offer).map_err(|e| format!("offer not accepted: {e}"))?;
-    tracing::info!(%local, "media socket ready");
+    tracing::info!(%local, public = ?public, "media socket ready");
     thread::spawn(move || {
-        let reason = run(rtc, socket, &stop);
+        let reason = run(rtc, socket, local, &stop, on_input);
         stop.store(true, Ordering::SeqCst);
         on_end(reason);
     });
     Ok(answer.to_sdp_string())
+}
+
+/// This PC's main LAN address: the one used to reach the Internet (no packet is sent).
+fn primary_ip() -> Option<IpAddr> {
+    let s = UdpSocket::bind(("0.0.0.0", 0)).ok()?;
+    s.connect(("8.8.8.8", 53)).ok()?;
+    s.local_addr().ok().map(|a| a.ip()).filter(|ip| !ip.is_unspecified())
 }
 
 fn h264_pt(rtc: &mut Rtc, mid: Mid) -> Option<str0m::media::Pt> {
@@ -69,7 +89,7 @@ fn h264_pt(rtc: &mut Rtc, mid: Mid) -> Option<str0m::media::Pt> {
         .map(|p| p.pt())
 }
 
-fn run(mut rtc: Rtc, socket: UdpSocket, stop: &Arc<AtomicBool>) -> String {
+fn run(mut rtc: Rtc, socket: UdpSocket, local: SocketAddr, stop: &Arc<AtomicBool>, mut on_input: Box<dyn FnMut(&[u8]) + Send>) -> String {
     let mut buf = vec![0u8; 2000];
     let mut mid: Option<Mid> = None;
     let mut frames: Option<mpsc::Receiver<EncodedFrame>> = None;
@@ -131,6 +151,9 @@ fn run(mut rtc: Rtc, socket: UdpSocket, stop: &Arc<AtomicBool>) -> String {
                     }
                     Event::MediaAdded(m) => mid = Some(m.mid),
                     Event::KeyframeRequest(_) => keyframe.store(true, Ordering::Relaxed),
+                    // Mouse and keyboard from the viewer, straight over the direct (DTLS)
+                    // connection; the session applies the same permission gate as before.
+                    Event::ChannelData(d) => on_input(&d.data),
                     _ => {}
                 }
                 continue;
@@ -149,8 +172,7 @@ fn run(mut rtc: Rtc, socket: UdpSocket, stop: &Arc<AtomicBool>) -> String {
             Ok((n, source)) => {
                 buf.truncate(n);
                 let Ok(contents) = buf.as_slice().try_into() else { continue };
-                let Ok(destination) = socket.local_addr() else { continue };
-                Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination, contents })
+                Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination: local, contents })
             }
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => Input::Timeout(Instant::now()),
             Err(e) if e.kind() == ErrorKind::ConnectionReset => continue, // ICMP from a closed port

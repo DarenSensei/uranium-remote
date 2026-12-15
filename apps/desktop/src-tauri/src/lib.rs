@@ -15,8 +15,10 @@ mod lan;
 mod logging;
 #[cfg(windows)]
 mod media;
+mod mqtt;
 mod net;
 mod pairing;
+mod public;
 mod redact;
 #[cfg(windows)]
 mod rtc;
@@ -41,6 +43,7 @@ struct AppState {
     access: Arc<access::Access>,
     thumbs_dir: PathBuf,
     net: Arc<net::Net>,
+    public: Arc<public::PublicNet>,
 }
 
 /// Held for the app's lifetime so buffered log lines are flushed on exit.
@@ -70,7 +73,11 @@ fn save_settings(
 ) -> Result<settings::Settings, String> {
     let mut validated = new_settings.validated().map_err(|e| e.to_string())?;
     // The Hosting switch owns this field; a Settings form opened earlier must not undo it.
-    validated.hosting_enabled = state.settings.lock().expect("settings lock poisoned").hosting_enabled;
+    {
+        let current = state.settings.lock().expect("settings lock poisoned");
+        validated.hosting_enabled = current.hosting_enabled;
+        validated.use_online_servers = current.use_online_servers; // owned by set_online_servers
+    }
     settings::save(&state.settings_path, &validated).map_err(|e| {
         tracing::error!(error = %e, "failed to save settings");
         "Settings could not be saved. Details are in the app log.".to_string()
@@ -151,6 +158,26 @@ fn set_internet(link: String, code: Option<String>, state: tauri::State<'_, AppS
     r
 }
 
+#[tauri::command]
+fn online_status(state: tauri::State<'_, AppState>) -> public::PublicStatus {
+    state.public.status()
+}
+
+/// Turns the built-in free online servers on or off, and remembers the choice.
+#[tauri::command]
+fn set_online_servers(enabled: bool, state: tauri::State<'_, AppState>) -> public::PublicStatus {
+    state.public.set_enabled(enabled);
+    let mut s = state.settings.lock().expect("settings lock poisoned");
+    if s.use_online_servers != enabled {
+        s.use_online_servers = enabled;
+        if let Err(e) = settings::save(&state.settings_path, &s) {
+            tracing::warn!(error = %e, "could not remember the online servers choice");
+        }
+    }
+    tracing::info!(enabled, "built-in online servers changed");
+    state.public.status()
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct IceConfig {
@@ -163,7 +190,14 @@ struct IceConfig {
 #[tauri::command]
 async fn ice_servers(state: tauri::State<'_, AppState>) -> Result<IceConfig, String> {
     let net = state.net.clone();
-    let servers = tauri::async_runtime::spawn_blocking(move || net.ice_servers()).await.map_err(|e| e.to_string())?;
+    let mut servers = tauri::async_runtime::spawn_blocking(move || net.ice_servers()).await.map_err(|e| e.to_string())?;
+    // Free public STUN servers: let the viewer learn its public address so video can go
+    // directly between PCs on different networks. They never see the video.
+    servers.push(net::IceServer {
+        urls: public::STUN_SERVERS.iter().map(|(h, p)| format!("stun:{h}:{p}")).collect(),
+        username: String::new(),
+        credential: String::new(),
+    });
     let relay_only = cfg!(debug_assertions) && std::env::var("URANIUM_FORCE_RELAY").is_ok_and(|v| v == "1");
     Ok(IceConfig { servers, relay_only })
 }
@@ -473,7 +507,14 @@ pub fn run() {
             net.set_incoming(Arc::new(move |stream| relayed_lan.handle_relayed(stream)));
             lan.set_internet(net.clone());
             net.start();
-            app.manage(AppState { settings, settings_path, identity, trust, audit, lan, sessions, access, thumbs_dir, net });
+            let public = public::PublicNet::new(&identity);
+            let tunneled_lan = lan.clone();
+            public.set_incoming(Arc::new(move |stream| tunneled_lan.handle_relayed(stream)));
+            lan.set_public(public.clone());
+            if settings.lock().expect("settings lock").use_online_servers {
+                public.set_enabled(true);
+            }
+            app.manage(AppState { settings, settings_path, identity, trust, audit, lan, sessions, access, thumbs_dir, net, public });
 
             // Started by Windows at sign-in: open minimised in the taskbar (never hidden).
             #[cfg(windows)]
@@ -511,7 +552,9 @@ pub fn run() {
             device_thumbnail,
             internet_status,
             set_internet,
-            ice_servers
+            ice_servers,
+            online_status,
+            set_online_servers
         ])
         .run(tauri::generate_context!())
         .expect("error while running Uranium Remote");

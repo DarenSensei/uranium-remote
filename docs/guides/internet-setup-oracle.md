@@ -1,4 +1,8 @@
-# Use Uranium Remote over the Internet (free Oracle Cloud server)
+# Optional: your own connection server (free Oracle Cloud VM)
+
+> **You don't need this to connect over the Internet.** Uranium Remote has built-in online
+> servers (ADR-008) that work with no setup. Use your own server only if a direct connection
+> fails on a strict network, since it adds a video relay.
 
 This guide puts the Uranium Remote connection server on an Oracle Cloud "Always Free"
 VM, then connects a work PC to a home PC by Device ID with nobody sitting at the home PC.

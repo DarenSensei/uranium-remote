@@ -13,6 +13,8 @@ export interface Settings {
   hostingEnabled: boolean;
   /** Let paired PCs show this PC's desktop background as a thumbnail. */
   shareWallpaper: boolean;
+  /** Built-in online servers; changed only through setOnlineServers. */
+  useOnlineServers: boolean;
 }
 
 export const MAX_DISPLAY_NAME_CHARS = 64;
@@ -24,6 +26,7 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: "system",
   hostingEnabled: false,
   shareWallpaper: true,
+  useOnlineServers: true,
 };
 
 // Matches Rust's char::is_control (Unicode general category Cc).

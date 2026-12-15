@@ -30,6 +30,8 @@
     "allow-device-thumbnail",
     "allow-internet-status",
     "allow-set-internet",
-    "allow-ice-servers"
+    "allow-ice-servers",
+    "allow-online-status",
+    "allow-set-online-servers"
   ]
 }

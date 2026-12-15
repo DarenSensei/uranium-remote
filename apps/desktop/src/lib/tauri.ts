@@ -103,6 +103,23 @@ export async function discoverHosts(): Promise<DiscoveredHost[]> {
   return invoke<DiscoveredHost[]>("discover_hosts");
 }
 
+/** Built-in free online servers (ADR-008). */
+export interface OnlineStatus {
+  enabled: boolean;
+  online: boolean;
+  servers: string[];
+}
+
+export async function onlineStatus(): Promise<OnlineStatus> {
+  if (!inDesktopApp) return { enabled: false, online: false, servers: [] };
+  return invoke<OnlineStatus>("online_status");
+}
+
+export async function setOnlineServers(enabled: boolean): Promise<OnlineStatus> {
+  if (!inDesktopApp) desktopOnly();
+  return invoke<OnlineStatus>("set_online_servers", { enabled });
+}
+
 /** `password`: the other PC's access password, so it pairs with no one there.
  * Only accepted together with a Device ID (never a bare address). */
 export async function pairWithHost(address: string, password?: string): Promise<PairResult> {

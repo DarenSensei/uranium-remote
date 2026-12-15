@@ -28,6 +28,8 @@ fn main() {
             "internet_status",
             "set_internet",
             "ice_servers",
+            "online_status",
+            "set_online_servers",
         ])),
     )
     .expect("failed to run tauri build script");
