@@ -57,8 +57,8 @@ function StartupCard() {
         <span>
           <span className="font-medium text-text">Run Uranium Remote when I sign in to Windows</span>
           <span className="block text-muted">
-            It opens minimised in the taskbar. If hosting was on when you closed it, hosting turns back on, so paired
-            PCs can reach this PC. You can also turn this off in Task Manager, Startup apps.
+            It opens minimised in the taskbar and is ready for connections straight away, so paired PCs can reach
+            this PC. You can also turn this off in Task Manager, Startup apps.
           </span>
         </span>
       </label>

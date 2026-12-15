@@ -27,7 +27,8 @@ the field empty, every session still needs the host user to press Allow.
 
 - **Run when I sign in to Windows**: per-user `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
   value; no admin rights. The app starts minimised in the taskbar, never hidden.
-  Hosting resumes at start if it was on when the app closed.
+  The app accepts connections whenever it runs (the on/off switch was removed at the
+  Product Owner's request); pairing approval and Allow / access password still gate everything.
 - **Show my desktop background to paired PCs** (on by default): paired controllers may
   ask for a 256x144 JPEG of the background *image* (never a screenshot). The controller
   keeps it in `thumbs/` and shows it on the Dashboard tile.

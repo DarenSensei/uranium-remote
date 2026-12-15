@@ -395,13 +395,28 @@ pub fn run() {
                 sessions.clone(),
             ));
 
-            let resume_hosting = settings.lock().expect("settings lock").hosting_enabled;
-            if resume_hosting {
-                match lan.start_hosting(hosting_port()) {
-                    Ok(_) => tracing::info!("hosting resumed"),
-                    Err(e) => tracing::warn!(error = %e, "could not resume hosting"),
+            // Always accept connections while the app runs, like other remote-support
+            // tools. This is safe because every connection still needs pairing approval,
+            // and every session needs Allow or the owner's access password. If the network
+            // is not ready yet (for example right after sign-in), keep trying for a while.
+            let hosting_lan = lan.clone();
+            std::thread::spawn(move || {
+                for attempt in 0..60 {
+                    match hosting_lan.start_hosting(hosting_port()) {
+                        Ok(_) => {
+                            tracing::info!(attempt, "accepting connections");
+                            return;
+                        }
+                        Err(e) => {
+                            if attempt == 0 {
+                                tracing::warn!(error = %e, "could not accept connections yet; retrying");
+                            }
+                            std::thread::sleep(Duration::from_secs(5));
+                        }
+                    }
                 }
-            }
+                tracing::error!("gave up starting to accept connections");
+            });
             let thumbs_dir = data_dir.join("thumbs");
             app.manage(AppState { settings, settings_path, identity, trust, audit, lan, sessions, access, thumbs_dir });
 

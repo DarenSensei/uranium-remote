@@ -3,23 +3,19 @@ import { Button } from "../components/Button";
 import { ConnectDialog } from "../components/ConnectDialog";
 import { Card } from "../components/Card";
 import { EmptyState } from "../components/EmptyState";
-import { StatusPill } from "../components/StatusPill";
 import { TextField } from "../components/TextField";
 import { PageHeader } from "../layout/AppShell";
 import {
   discoverHosts,
   errorText,
-  getHostingStatus,
   inDesktopApp,
   listTrusted,
   onAppEvent,
   pairWithHost,
   removeTrusted,
-  setHosting,
   startSession,
   testConnection,
   type DiscoveredHost,
-  type HostingStatus,
   type TrustedDevice,
 } from "../lib/tauri";
 
@@ -31,54 +27,6 @@ function NoticeLine({ notice }: { notice: Notice }) {
     <p role="status" className={`mt-3 text-sm ${notice.kind === "ok" ? "text-ok" : "text-danger"}`}>
       {notice.text}
     </p>
-  );
-}
-
-function HostingCard() {
-  const [status, setStatus] = useState<HostingStatus | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<Notice>(null);
-
-  useEffect(() => {
-    getHostingStatus().then(setStatus).catch(() => setStatus(null));
-  }, []);
-
-  const toggle = async () => {
-    if (!status) return;
-    setBusy(true);
-    setNotice(null);
-    try {
-      setStatus(await setHosting(!status.enabled));
-    } catch (e) {
-      setNotice({ kind: "error", text: errorText(e) });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const on = status?.enabled ?? false;
-  return (
-    <Card title="Accept connections on this PC">
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <StatusPill status={on ? "ok" : "idle"} label={on ? "Accepting pairing requests" : "Off"} />
-          <p className="mt-2 text-sm text-muted">
-            {on
-              ? `Other PCs on this network can find this one and ask to pair. Address: ${
-                  status?.addresses.length ? status.addresses.map((a) => `${a}:${status.port}`).join(", ") : `port ${status?.port}`
-                }.`
-              : "Turn this on when someone needs to pair with this PC. Windows may ask you to allow Uranium Remote through the firewall."}
-          </p>
-          {on && status && !status.announced && (
-            <p className="mt-1 text-xs text-warn">This PC could not announce itself on the network. Others can still pair by typing the address.</p>
-          )}
-        </div>
-        <Button variant={on ? "secondary" : "primary"} onClick={toggle} disabled={busy || !inDesktopApp || !status}>
-          {on ? "Stop accepting" : "Start accepting"}
-        </Button>
-      </div>
-      <NoticeLine notice={notice} />
-    </Card>
   );
 }
 
@@ -300,7 +248,6 @@ export function DevicesPage() {
         <p className="mb-4 text-sm text-warn">Pairing works only in the desktop app. This browser preview shows the layout.</p>
       )}
       <div className="grid grid-cols-2 gap-4">
-        <HostingCard />
         <PairCard onPaired={refresh} trusted={devices} />
       </div>
       <div className="mt-4">

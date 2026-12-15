@@ -6,7 +6,15 @@ import { StatusPill } from "../components/StatusPill";
 import { PageHeader, type PageId } from "../layout/AppShell";
 import { useCallback, useEffect, useState } from "react";
 import type { Role, Settings } from "../lib/settings";
-import { getDeviceIdentity, listTrusted, onAppEvent, type DeviceIdentity, type TrustedDevice } from "../lib/tauri";
+import {
+  getDeviceIdentity,
+  getHostingStatus,
+  listTrusted,
+  onAppEvent,
+  type DeviceIdentity,
+  type HostingStatus,
+  type TrustedDevice,
+} from "../lib/tauri";
 
 const ROLE_LABEL: Record<Role, string> = {
   controller: "Controller (gives support)",
@@ -65,6 +73,19 @@ export function DashboardPage({
   const name = settings.deviceDisplayName || "Not named yet";
   const [identity, setIdentity] = useState<DeviceIdentity | null>(null);
   const [devices, setDevices] = useState<TrustedDevice[]>([]);
+  const [hosting, setHostingState] = useState<HostingStatus | null>(null);
+  useEffect(() => {
+    // Accepting connections starts on its own; poll briefly until it is up.
+    let n = 0;
+    const tick = () => getHostingStatus().then(setHostingState).catch(() => setHostingState(null));
+    tick();
+    const t = window.setInterval(() => {
+      n += 1;
+      tick();
+      if (n > 30) window.clearInterval(t);
+    }, 2000);
+    return () => window.clearInterval(t);
+  }, []);
   const refresh = useCallback(() => {
     listTrusted().then(setDevices).catch(() => setDevices([]));
   }, []);
@@ -83,6 +104,13 @@ export function DashboardPage({
         <Card title="This device">
           <p className="text-lg font-semibold text-text">{name}</p>
           <p className="mt-1 text-sm text-muted">{ROLE_LABEL[settings.role]}</p>
+          <div className="mt-3">
+            {hosting?.enabled ? (
+              <StatusPill status="ok" label="Ready for connections" />
+            ) : (
+              <StatusPill status="warn" label="Starting..." />
+            )}
+          </div>
           <dl className="mt-3 space-y-1 text-sm">
             <div className="flex gap-2">
               <dt className="text-muted">Device ID</dt>
