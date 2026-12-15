@@ -1,66 +1,84 @@
 @import "tailwindcss";
 
 /*
- * Uranium Remote design tokens (UR-S1-07). Documented in docs/DESIGN_SYSTEM.md.
+ * Uranium Remote design tokens (UR-S1-07, green flame refresh). Documented in docs/DESIGN_SYSTEM.md.
  * Components use the Tailwind names below (bg-surface, text-muted, ...), never raw hex.
  * Light is the default; dark applies via the OS setting or data-theme="dark".
  */
 :root {
-  --ur-bg: #f6f8f5;
+  --ur-bg: #f2f6f3;
   --ur-surface: #ffffff;
-  --ur-surface-2: #eef2ec;
-  --ur-border: #d9e0d6;
-  --ur-text: #14201a;
-  --ur-text-muted: #56665d;
-  --ur-accent: #4d7c0f;
-  --ur-accent-strong: #3f6212;
-  --ur-accent-soft: #ecfccb;
+  --ur-surface-2: #e7efe9;
+  --ur-border: #d2ded5;
+  --ur-text: #0e1b14;
+  --ur-text-muted: #4b5f53;
+  --ur-accent: #08873a;
+  --ur-accent-strong: #06702f;
+  --ur-accent-soft: #daf5e2;
   --ur-on-accent: #ffffff;
   --ur-ok: #15803d;
   --ur-warn: #b45309;
   --ur-danger: #b91c1c;
   --ur-idle: #64748b;
   --ur-focus: #2563eb;
+  --ur-glow: rgba(8, 135, 58, 0.18);
+  --ur-sidebar: #0a120e;
+  --ur-sidebar-text: #e6f4ea;
+  --ur-sidebar-muted: #8aa293;
+  --ur-sidebar-active: #13281b;
+  --ur-sidebar-accent: #2ee26b;
   color-scheme: light;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --ur-bg: #0b1210;
-    --ur-surface: #111a16;
-    --ur-surface-2: #18231e;
-    --ur-border: #26352d;
-    --ur-text: #e6efe9;
-    --ur-text-muted: #9aaca1;
-    --ur-accent: #a3e635;
-    --ur-accent-strong: #bef264;
-    --ur-accent-soft: #1f2e12;
-    --ur-on-accent: #0b1210;
+    --ur-bg: #070d0a;
+    --ur-surface: #0e1813;
+    --ur-surface-2: #15231b;
+    --ur-border: #1f3328;
+    --ur-text: #e6f4ea;
+    --ur-text-muted: #8aa293;
+    --ur-accent: #2ee26b;
+    --ur-accent-strong: #6cf096;
+    --ur-accent-soft: #10291a;
+    --ur-on-accent: #03140a;
     --ur-ok: #4ade80;
     --ur-warn: #fbbf24;
     --ur-danger: #f87171;
     --ur-idle: #94a3b8;
     --ur-focus: #60a5fa;
+    --ur-glow: rgba(46, 226, 107, 0.22);
+    --ur-sidebar: #050a07;
+    --ur-sidebar-text: #e6f4ea;
+    --ur-sidebar-muted: #7f978a;
+    --ur-sidebar-active: #10291a;
+    --ur-sidebar-accent: #2ee26b;
     color-scheme: dark;
   }
 }
 
 :root[data-theme="dark"] {
-  --ur-bg: #0b1210;
-  --ur-surface: #111a16;
-  --ur-surface-2: #18231e;
-  --ur-border: #26352d;
-  --ur-text: #e6efe9;
-  --ur-text-muted: #9aaca1;
-  --ur-accent: #a3e635;
-  --ur-accent-strong: #bef264;
-  --ur-accent-soft: #1f2e12;
-  --ur-on-accent: #0b1210;
+  --ur-bg: #070d0a;
+  --ur-surface: #0e1813;
+  --ur-surface-2: #15231b;
+  --ur-border: #1f3328;
+  --ur-text: #e6f4ea;
+  --ur-text-muted: #8aa293;
+  --ur-accent: #2ee26b;
+  --ur-accent-strong: #6cf096;
+  --ur-accent-soft: #10291a;
+  --ur-on-accent: #03140a;
   --ur-ok: #4ade80;
   --ur-warn: #fbbf24;
   --ur-danger: #f87171;
   --ur-idle: #94a3b8;
   --ur-focus: #60a5fa;
+  --ur-glow: rgba(46, 226, 107, 0.22);
+  --ur-sidebar: #050a07;
+  --ur-sidebar-text: #e6f4ea;
+  --ur-sidebar-muted: #7f978a;
+  --ur-sidebar-active: #10291a;
+  --ur-sidebar-accent: #2ee26b;
   color-scheme: dark;
 }
 
@@ -80,6 +98,13 @@
   --color-danger: var(--ur-danger);
   --color-idle: var(--ur-idle);
   --color-focus: var(--ur-focus);
+  --color-sidebar: var(--ur-sidebar);
+  --color-sidebar-text: var(--ur-sidebar-text);
+  --color-sidebar-muted: var(--ur-sidebar-muted);
+  --color-sidebar-active: var(--ur-sidebar-active);
+  --color-sidebar-accent: var(--ur-sidebar-accent);
+  --shadow-glow: 0 0 0 1px var(--ur-glow), 0 8px 28px -12px var(--ur-glow);
+  --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
   --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
 }
 
@@ -109,4 +134,18 @@ body {
     transition: none !important;
     animation: none !important;
   }
+}
+
+/* The flame logo is pixel art: keep its edges sharp at every size. */
+.pixelated {
+  image-rendering: pixelated;
+}
+
+@keyframes ur-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.ur-pulse {
+  animation: ur-pulse 1.6s ease-in-out infinite;
 }
