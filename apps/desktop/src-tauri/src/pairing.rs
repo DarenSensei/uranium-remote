@@ -102,7 +102,13 @@ enum Msg {
     Info { name: String },
     Commit { hash: String },
     Nonce { value: String },
-    Reveal { value: String },
+    Reveal {
+        value: String,
+        /// The controller will send the access password instead of comparing codes, so
+        /// the host must not show its code prompt (ADR-006).
+        #[serde(default)]
+        password: bool,
+    },
     Decision {
         ok: bool,
         /// The host's access password, when pairing without anyone at the host (ADR-006).
@@ -359,7 +365,7 @@ pub fn pair_as_controller_with<S: Read + Write>(
         Msg::Nonce { value } => unhex32(&value)?,
         _ => return Err(PairingError::Protocol("expected host nonce")),
     };
-    ch.send_msg(&Msg::Reveal { value: hex(&nc) })?;
+    ch.send_msg(&Msg::Reveal { value: hex(&nc), password: password.is_some() })?;
 
     let o = offer(peer_public, peer_name.clone(), comparison_code(&hh, &nc, &nh));
     let ok = check(&o, password.is_some());
@@ -421,8 +427,8 @@ pub fn pair_as_host_with<S: Read + Write>(
     };
     let nh = random32()?;
     ch.send_msg(&Msg::Nonce { value: hex(&nh) })?;
-    let nc = match ch.recv_msg()? {
-        Msg::Reveal { value } => unhex32(&value)?,
+    let (nc, with_password) = match ch.recv_msg()? {
+        Msg::Reveal { value, password } => (unhex32(&value)?, password),
         _ => return Err(PairingError::Protocol("expected reveal")),
     };
     if commit_hash(&nc) != commitment {
@@ -430,7 +436,10 @@ pub fn pair_as_host_with<S: Read + Write>(
     }
 
     let o = offer(peer_public, peer_name.clone(), comparison_code(&hh, &nc, &nh));
-    // The controller decides first (code check, or sends the access password).
+    // Code comparison: both people see their code at the same time, so the prompt here
+    // is shown before the controller's answer arrives. With a password, the controller's
+    // decision carries it and nobody here is asked.
+    let (early, approve) = if with_password { (None, Some(approve)) } else { (Some(approve(&o, None)), None) };
     let (controller_ok, mut password) = match ch.recv_msg()? {
         Msg::Decision { ok, password } => (ok, password),
         _ => return Err(PairingError::Protocol("expected decision")),
@@ -438,7 +447,13 @@ pub fn pair_as_host_with<S: Read + Write>(
     if !controller_ok {
         return Ok(PairOutcome::Cancelled);
     }
-    let approved_here = approve(&o, password.as_deref());
+    let approved_here = match early {
+        Some(a) => a, // a password slipped into a code-comparison pairing is ignored
+        None => match (approve, password.as_deref()) {
+            (Some(f), Some(p)) => f(&o, Some(p)),
+            _ => false,
+        },
+    };
     if let Some(p) = password.as_mut() {
         zeroize::Zeroize::zeroize(p);
     }
@@ -539,6 +554,37 @@ mod tests {
         .unwrap();
         let (hout, hcode) = host.join().unwrap();
         (cout, hout, ccode, hcode, cid, hid)
+    }
+
+    /// Both people must see their code at the same time: the host's prompt appears while
+    /// the controller's is still open (regression: it used to wait for the controller).
+    #[test]
+    fn host_prompt_shows_while_controller_is_still_deciding() {
+        let (c, mut s) = pair_of_streams();
+        let (cid, hid) = (id(), id());
+        let host_asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = host_asked.clone();
+        let host = thread::spawn(move || {
+            read_hello(&mut s).unwrap();
+            pair_as_host(s, &hid, "Home PC", |_| {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                true
+            })
+            .unwrap()
+        });
+        let out = pair_as_controller(c, &cid, "Work PC", |_| {
+            // Wait (up to 2 s) for the host prompt before answering here.
+            for _ in 0..200 {
+                if host_asked.load(std::sync::atomic::Ordering::SeqCst) {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            false
+        })
+        .unwrap();
+        assert!(matches!(out, PairOutcome::Approved { .. }), "host prompt appeared first");
+        assert!(matches!(host.join().unwrap(), PairOutcome::Approved { .. }));
     }
 
     #[test]
