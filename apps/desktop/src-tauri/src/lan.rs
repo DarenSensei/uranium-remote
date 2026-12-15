@@ -109,6 +109,8 @@ pub struct Lan {
     sessions: Arc<Sessions>,
     hosting: Mutex<Option<Hosting>>,
     pairing_busy: Arc<AtomicBool>,
+    /// Internet connections through the owner's connection server (ADR-007), if set up.
+    internet: std::sync::OnceLock<Arc<crate::net::Net>>,
 }
 
 /// Clears the busy flag however a pairing ends.
@@ -177,6 +179,7 @@ impl Lan {
             sessions,
             hosting: Mutex::new(None),
             pairing_busy: Arc::new(AtomicBool::new(false)),
+            internet: std::sync::OnceLock::new(),
         }
     }
 
@@ -252,8 +255,34 @@ impl Lan {
         }
     }
 
-    fn spawn_accept_loop(&self, listener: TcpListener, stop: Arc<AtomicBool>) {
-        let ctx = HostCtx {
+    fn lan_lookup_allowed(&self) -> Result<(), String> {
+        if force_internet() { Err("LAN lookups are off (URANIUM_FORCE_INTERNET).".into()) } else { Ok(()) }
+    }
+
+    pub fn set_internet(&self, net: Arc<crate::net::Net>) {
+        let _ = self.internet.set(net);
+    }
+
+    /// Host side: a connection that arrived through the connection server. Handled
+    /// exactly like a LAN connection (same pairing approval and session rules).
+    pub fn handle_relayed(&self, stream: TcpStream) {
+        let addr = stream.peer_addr().unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], 0)));
+        self.host_ctx().handle(stream, addr);
+    }
+
+    fn internet_stream(&self, digits: &str) -> Result<TcpStream, String> {
+        match self.internet.get() {
+            Some(net) if net.is_configured() => {
+                let s = net.connect(digits)?;
+                tracing::info!(device_id = %format_device_id(digits), "connected through the connection server");
+                Ok(s)
+            }
+            _ => Err(String::new()),
+        }
+    }
+
+    fn host_ctx(&self) -> HostCtx {
+        HostCtx {
             identity: self.identity.clone(),
             trust: self.trust.clone(),
             audit: self.audit.clone(),
@@ -262,7 +291,11 @@ impl Lan {
             pending: self.pending.clone(),
             busy: self.pairing_busy.clone(),
             sessions: self.sessions.clone(),
-        };
+        }
+    }
+
+    fn spawn_accept_loop(&self, listener: TcpListener, stop: Arc<AtomicBool>) {
+        let ctx = self.host_ctx();
         thread::spawn(move || {
             while !stop.load(Ordering::SeqCst) {
                 match listener.accept() {
@@ -343,10 +376,14 @@ impl Lan {
     /// by IP address. Blocks until done.
     pub fn pair_with_target(&self, target: &str) -> Result<PairResult, String> {
         match normalize_device_id(target) {
-            Some(digits) => {
-                let addr = self.find_device(&digits, Duration::from_secs(5))?;
-                self.pair_with(addr, Some(format_device_id(&digits)))
-            }
+            Some(digits) => match self.lan_lookup_allowed().and_then(|_| self.find_device(&digits, Duration::from_secs(5))) {
+                Ok(addr) => self.pair_with(addr, Some(format_device_id(&digits))),
+                Err(lan_err) => match self.internet_stream(&digits) {
+                    Ok(stream) => self.pair_over(stream, "via connection server", Some(format_device_id(&digits))),
+                    Err(e) if e.is_empty() => Err(lan_err),
+                    Err(e) => Err(e),
+                },
+            },
             None => self.pair_with(parse_address(target)?, None),
         }
     }
@@ -355,11 +392,19 @@ impl Lan {
     /// pairing is cancelled automatically unless the key presented in the handshake
     /// has that Device ID, so a spoofed LAN announcement cannot redirect it.
     pub fn pair_with(&self, addr: SocketAddr, expected_id: Option<String>) -> Result<PairResult, String> {
+        if self.pairing_busy.load(Ordering::SeqCst) {
+            return Err("Another pairing is already in progress.".into());
+        }
+        let stream = connect(addr)?;
+        self.pair_over(stream, &addr.to_string(), expected_id)
+    }
+
+    /// Controller side: pairs over an open stream (`addr` is only for the log).
+    fn pair_over(&self, stream: TcpStream, addr: &str, expected_id: Option<String>) -> Result<PairResult, String> {
         if self.pairing_busy.swap(true, Ordering::SeqCst) {
             return Err("Another pairing is already in progress.".into());
         }
         let _busy = BusyGuard(self.pairing_busy.clone());
-        let stream = connect(addr)?;
         let notify = self.notify.clone();
         let pending = self.pending.clone();
         let mut id_mismatch = false;
@@ -370,8 +415,7 @@ impl Lan {
             }
             pending.ask(&notify, "pairing-code", o)
         });
-        let addr_s = addr.to_string();
-        let result = self.finish_pairing(outcome, PeerRole::Host, &addr_s);
+        let result = self.finish_pairing(outcome, PeerRole::Host, addr);
         if id_mismatch {
             tracing::warn!(%addr, "device at address did not have the requested Device ID");
             return Err("The PC that answered does not have that Device ID. Pairing was cancelled.".into());
@@ -409,14 +453,24 @@ impl Lan {
         };
         // Try the last known address first; if it fails (for example the router gave the
         // PC a new IP), look the Device ID up on the LAN. The key is pinned either way.
-        let stream = match addr.map(connect) {
+        // If neither works and Internet connections are set up, go through the server.
+        let stream = match addr.filter(|_| !force_internet()).map(connect) {
             Some(Ok(s)) => s,
-            _ => {
-                let found = self.find_device(device_id, Duration::from_secs(4))?;
+            _ => match self.lan_lookup_allowed().and_then(|_| self.find_device(device_id, Duration::from_secs(3))).and_then(|found| {
                 let s = connect(found)?;
                 let _ = self.trust.lock().expect("trust lock").set_last_address(device_id, &found.to_string());
-                s
-            }
+                Ok(s)
+            }) {
+                Ok(s) => s,
+                Err(lan_err) => {
+                    let digits = normalize_device_id(device_id).ok_or("Bad Device ID.")?;
+                    match self.internet_stream(&digits) {
+                        Ok(s) => s,
+                        Err(e) if e.is_empty() => return Err(lan_err),
+                        Err(e) => return Err(e),
+                    }
+                }
+            },
         };
         let mut ch = pairing::connect_trusted(stream, &self.identity, &key).map_err(|e| {
             tracing::warn!(error = %e, "trusted connection failed");
@@ -431,6 +485,12 @@ impl Lan {
 }
 
 const HOST_HELLO: &[u8] = b"uranium-remote/host-ready/v1";
+
+/// Developer builds only: `URANIUM_FORCE_INTERNET=1` skips LAN paths, so the Internet
+/// path can be tested with several copies on one PC. Release builds ignore it.
+fn force_internet() -> bool {
+    cfg!(debug_assertions) && std::env::var("URANIUM_FORCE_INTERNET").is_ok_and(|v| v == "1")
+}
 
 fn connect(addr: SocketAddr) -> Result<TcpStream, String> {
     let s = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|e| {
@@ -565,6 +625,7 @@ mod tests {
         trust: Arc<Mutex<TrustStore>>,
         access: Arc<crate::access::Access>,
         answer: Arc<std::sync::atomic::AtomicBool>,
+        identity: Arc<Identity>,
         _dir: tempfile::TempDir,
     }
 
@@ -595,9 +656,9 @@ mod tests {
         let sessions =
             Arc::new(Sessions::new(trust.clone(), audit.clone(), notify.clone(), pending.clone(), access.clone(), Arc::new(|| false)));
         let sessions_keep = sessions.clone();
-        let lan = Arc::new(Lan::new(identity, trust.clone(), audit, notify, Arc::new(move || name.to_string()), pending, sessions));
+        let lan = Arc::new(Lan::new(identity.clone(), trust.clone(), audit, notify, Arc::new(move || name.to_string()), pending, sessions));
         *slot.lock().unwrap() = Some(lan.pending.clone());
-        Side { lan, sessions: sessions_keep, trust, access, answer: answer_flag, _dir: dir }
+        Side { lan, sessions: sessions_keep, trust, access, answer: answer_flag, identity, _dir: dir }
     }
 
     fn free_port() -> u16 {
@@ -735,6 +796,75 @@ mod tests {
         let ch = controller.lan.connect_paired(&host_id).unwrap();
         assert_eq!(controller.sessions.controller_info(ch).unwrap(), None);
         host.lan.stop_hosting();
+    }
+
+    /// End to end through a real connection server. Needs the relay built:
+    /// `URANIUM_RELAY_BIN=..\..\relay\target\debug\uranium-relay.exe cargo test -- --ignored internet`
+    #[test]
+    #[ignore]
+    fn internet_pair_and_session_through_relay() {
+        use std::io::BufRead;
+        let bin = std::env::var("URANIUM_RELAY_BIN").expect("set URANIUM_RELAY_BIN");
+        let relay_dir = tempfile::tempdir().unwrap();
+        let code_file = relay_dir.path().join("code.txt");
+        std::fs::write(&code_file, "test-access-code-123").unwrap();
+        let port = free_port();
+        let mut child = std::process::Command::new(bin)
+            .args(["--listen", &format!("127.0.0.1:{port}"), "--data"])
+            .arg(relay_dir.path())
+            .arg("--access-code-file")
+            .arg(&code_file)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (link_tx, link_rx) = std::sync::mpsc::channel();
+        let out = std::io::BufReader::new(child.stdout.take().unwrap());
+        thread::spawn(move || {
+            for l in out.lines().map_while(Result::ok) {
+                if l.trim().starts_with("uranium://") {
+                    let _ = link_tx.send(l.trim().to_string());
+                }
+            }
+        });
+        let link: String = link_rx.recv_timeout(Duration::from_secs(10)).expect("server link");
+
+        let host = side("Customer PC", true);
+        let controller = side("Technician PC", true);
+        for s in [&host, &controller] {
+            let net = crate::net::Net::load(s.identity.clone(), s._dir.path());
+            let lan = s.lan.clone();
+            net.set_incoming(Arc::new(move |stream| lan.handle_relayed(stream)));
+            s.lan.set_internet(net.clone());
+            net.configure(&link, Some("test-access-code-123")).unwrap();
+        }
+        let host_net = host.lan.internet.get().unwrap().clone();
+        for _ in 0..50 {
+            if host_net.status().online {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        assert!(host_net.status().online, "host registered: {:?}", host_net.status().error);
+
+        // Neither PC is hosting on the LAN, so this can only work through the server.
+        let host_id = host.identity.device_id();
+        let r = controller.lan.pair_with_target(&host_id).unwrap();
+        assert!(matches!(r, PairResult::Paired { .. }), "paired through the server");
+        thread::sleep(Duration::from_millis(200));
+
+        let ch = controller.lan.connect_paired(&host_id).unwrap();
+        let info = controller.sessions.controller_start(ch, false, None).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(host.sessions.list().len(), 1);
+        controller.sessions.end(info.id, "test done");
+        thread::sleep(Duration::from_millis(300));
+        assert!(host.sessions.list().is_empty());
+
+        // A wrong access code is refused by the server.
+        let bad = crate::net::Net::load(controller.identity.clone(), relay_dir.path());
+        bad.configure(&link, Some("wrong-code-000000")).unwrap();
+        assert!(bad.connect(&host_id.replace(' ', "")).unwrap_err().contains("access code"));
+        let _ = child.kill();
     }
 
     trait RejectedExt {

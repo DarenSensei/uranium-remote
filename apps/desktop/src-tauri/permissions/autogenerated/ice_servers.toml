@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ice-servers"
+description = "Enables the ice_servers command without any pre-configured scope."
+commands.allow = ["ice_servers"]
+
+[[permission]]
+identifier = "deny-ice-servers"
+description = "Denies the ice_servers command without any pre-configured scope."
+commands.deny = ["ice_servers"]

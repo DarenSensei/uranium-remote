@@ -15,6 +15,7 @@ mod lan;
 mod logging;
 #[cfg(windows)]
 mod media;
+mod net;
 mod pairing;
 mod redact;
 #[cfg(windows)]
@@ -39,6 +40,7 @@ struct AppState {
     sessions: Arc<session::Sessions>,
     access: Arc<access::Access>,
     thumbs_dir: PathBuf,
+    net: Arc<net::Net>,
 }
 
 /// Held for the app's lifetime so buffered log lines are flushed on exit.
@@ -127,6 +129,43 @@ fn set_autostart(enabled: bool) -> Result<bool, String> {
         let _ = enabled;
         Err("Only available on Windows.".into())
     }
+}
+
+#[tauri::command]
+fn internet_status(state: tauri::State<'_, AppState>) -> net::NetStatus {
+    state.net.status()
+}
+
+/// Saves the connection server link and access code. An empty link turns Internet
+/// connections off. `code: None` keeps the current access code.
+#[tauri::command]
+fn set_internet(link: String, code: Option<String>, state: tauri::State<'_, AppState>) -> Result<net::NetStatus, String> {
+    let mut code = code;
+    let r = state.net.configure(&link, code.as_deref());
+    if let Some(c) = code.as_mut() {
+        zeroize::Zeroize::zeroize(c);
+    }
+    if r.is_ok() {
+        tracing::info!(on = !link.trim().is_empty(), "internet settings changed");
+    }
+    r
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IceConfig {
+    servers: Vec<net::IceServer>,
+    /// Developer builds only (`URANIUM_FORCE_RELAY=1`): send video only through TURN.
+    relay_only: bool,
+}
+
+/// TURN credentials for the viewer (empty when no relay is set up).
+#[tauri::command]
+async fn ice_servers(state: tauri::State<'_, AppState>) -> Result<IceConfig, String> {
+    let net = state.net.clone();
+    let servers = tauri::async_runtime::spawn_blocking(move || net.ice_servers()).await.map_err(|e| e.to_string())?;
+    let relay_only = cfg!(debug_assertions) && std::env::var("URANIUM_FORCE_RELAY").is_ok_and(|v| v == "1");
+    Ok(IceConfig { servers, relay_only })
 }
 
 #[tauri::command]
@@ -418,7 +457,12 @@ pub fn run() {
                 tracing::error!("gave up starting to accept connections");
             });
             let thumbs_dir = data_dir.join("thumbs");
-            app.manage(AppState { settings, settings_path, identity, trust, audit, lan, sessions, access, thumbs_dir });
+            let net = net::Net::load(identity.clone(), &data_dir);
+            let relayed_lan = lan.clone();
+            net.set_incoming(Arc::new(move |stream| relayed_lan.handle_relayed(stream)));
+            lan.set_internet(net.clone());
+            net.start();
+            app.manage(AppState { settings, settings_path, identity, trust, audit, lan, sessions, access, thumbs_dir, net });
 
             // Started by Windows at sign-in: open minimised in the taskbar (never hidden).
             #[cfg(windows)]
@@ -453,7 +497,10 @@ pub fn run() {
             set_autostart,
             access_password_status,
             set_access_password,
-            device_thumbnail
+            device_thumbnail,
+            internet_status,
+            set_internet,
+            ice_servers
         ])
         .run(tauri::generate_context!())
         .expect("error while running Uranium Remote");

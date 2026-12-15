@@ -217,3 +217,33 @@ export async function listSessions(): Promise<SessionInfo[]> {
   if (!inDesktopApp) return [];
   return invoke<SessionInfo[]>("session_status");
 }
+
+export interface InternetStatus {
+  configured: boolean;
+  online: boolean;
+  server: string | null;
+  hasCode: boolean;
+  error: string | null;
+}
+
+export async function internetStatus(): Promise<InternetStatus> {
+  if (!inDesktopApp) return { configured: false, online: false, server: null, hasCode: false, error: null };
+  return invoke<InternetStatus>("internet_status");
+}
+
+/** Empty link turns Internet connections off. `code` null keeps the saved access code. */
+export async function setInternet(link: string, code: string | null): Promise<InternetStatus> {
+  if (!inDesktopApp) desktopOnly();
+  return invoke<InternetStatus>("set_internet", { link, code });
+}
+
+export interface IceConfig {
+  servers: RTCIceServer[];
+  /** Developer test switch: video only through the relay. */
+  relayOnly: boolean;
+}
+
+export async function iceServers(): Promise<IceConfig> {
+  if (!inDesktopApp) return { servers: [], relayOnly: false };
+  return invoke<IceConfig>("ice_servers");
+}

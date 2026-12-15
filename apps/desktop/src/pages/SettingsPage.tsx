@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
+import { StatusPill } from "../components/StatusPill";
 import { TextField } from "../components/TextField";
 import { PageHeader } from "../layout/AppShell";
 import { MAX_DISPLAY_NAME_CHARS, validateDisplayName, type Role, type Settings, type Theme } from "../lib/settings";
@@ -9,7 +10,10 @@ import {
   errorText,
   getAutostart,
   inDesktopApp,
+  internetStatus,
   saveSettings,
+  setInternet,
+  type InternetStatus,
   setAccessPassword,
   setAutostart,
 } from "../lib/tauri";
@@ -62,6 +66,96 @@ function StartupCard() {
           </span>
         </span>
       </label>
+      <NoteLine note={note} />
+    </Card>
+  );
+}
+
+/** Connection server for reaching PCs outside this network (ADR-007). */
+function InternetCard() {
+  const [status, setStatus] = useState<InternetStatus | null>(null);
+  const [link, setLink] = useState("");
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<Note>(null);
+
+  useEffect(() => {
+    const tick = () => internetStatus().then(setStatus).catch(() => setStatus(null));
+    tick();
+    const t = window.setInterval(tick, 3000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setNote(null);
+    try {
+      setStatus(await setInternet(link, code || null));
+      setLink("");
+      setCode("");
+      setNote({ kind: "ok", text: link.trim() ? "Saved. Connecting to the server..." : "Internet connections turned off." });
+    } catch (err) {
+      setNote({ kind: "error", text: errorText(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const turnOff = async () => {
+    setBusy(true);
+    try {
+      setStatus(await setInternet("", null));
+      setNote({ kind: "ok", text: "Internet connections turned off. This PC can still be reached on the local network." });
+    } catch (err) {
+      setNote({ kind: "error", text: errorText(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card title="Internet">
+      <div className="flex items-center gap-3">
+        {!status?.configured ? (
+          <StatusPill status="idle" label="Local network only" />
+        ) : status.online ? (
+          <StatusPill status="ok" label={`Online via ${status.server}`} />
+        ) : (
+          <StatusPill status="warn" label={`Connecting to ${status.server}...`} />
+        )}
+      </div>
+      {status?.configured && !status.online && status.error && <p className="mt-2 text-sm text-danger">{status.error}</p>}
+      <p className="mt-2 text-sm text-muted">
+        To reach paired PCs outside this network, paste the server link from your Uranium Remote connection server
+        and its access code. Connections stay end-to-end encrypted; the server only introduces the two PCs.
+      </p>
+      <form onSubmit={save} className="mt-4 flex flex-wrap items-end gap-3">
+        <TextField
+          label="Server link"
+          value={link}
+          placeholder={status?.configured ? "Leave empty to keep the current server" : "uranium://HOST:47900#..."}
+          onChange={(e) => setLink(e.target.value)}
+          className="w-[28rem] max-w-full"
+          spellCheck={false}
+        />
+        <TextField
+          label="Access code"
+          type="password"
+          autoComplete="off"
+          value={code}
+          placeholder={status?.hasCode ? "Saved" : ""}
+          onChange={(e) => setCode(e.target.value)}
+          className="w-56"
+        />
+        <Button type="submit" disabled={busy || !inDesktopApp || !link.trim()}>
+          Save
+        </Button>
+        {status?.configured && (
+          <Button type="button" variant="secondary" onClick={() => void turnOff()} disabled={busy}>
+            Turn off
+          </Button>
+        )}
+      </form>
       <NoteLine note={note} />
     </Card>
   );
@@ -206,6 +300,7 @@ export function SettingsPage({ settings, version, onSaved }: SettingsPageProps) 
       <PageHeader title="Settings" description="Settings are stored only on this computer. Passwords and keys are kept only in protected storage." />
       <div className="mb-4 flex flex-col gap-4">
         <AccessPasswordCard />
+        <InternetCard />
         <StartupCard />
       </div>
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">

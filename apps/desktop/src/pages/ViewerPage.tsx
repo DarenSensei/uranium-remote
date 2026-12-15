@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "../components/Button";
 import { StatusPill } from "../components/StatusPill";
 import { toInput, videoPoint } from "../lib/keys";
-import { endSession, errorText, viewerInput, viewerOffer, type InputEvent, type SessionInfo } from "../lib/tauri";
+import { endSession, errorText, iceServers, viewerInput, viewerOffer, type InputEvent, type SessionInfo } from "../lib/tauri";
 
 interface Quality {
   fps: number;
@@ -55,8 +55,15 @@ export function ViewerPage({ session, visible }: { session: SessionInfo; visible
     let cancelled = false;
     (async () => {
       try {
+        // TURN from the connection server (if set up) lets video cross the Internet when
+        // a direct path is impossible. On a LAN it goes unused.
+        const ice = await iceServers().catch(() => ({ servers: [] as RTCIceServer[], relayOnly: false }));
+        if (cancelled) return;
+        if (ice.servers.length) {
+          pc.setConfiguration({ iceServers: ice.servers, iceTransportPolicy: ice.relayOnly ? "relay" : "all" });
+        }
         await pc.setLocalDescription(await pc.createOffer());
-        await gatheringDone(pc, 2000);
+        await gatheringDone(pc, ice.servers.length ? 5000 : 2000);
         const answer = await viewerOffer(session.id, pc.localDescription!.sdp);
         if (!cancelled) await pc.setRemoteDescription({ type: "answer", sdp: answer });
       } catch (e) {

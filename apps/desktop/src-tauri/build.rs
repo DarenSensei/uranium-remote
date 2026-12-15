@@ -25,6 +25,9 @@ fn main() {
             "access_password_status",
             "set_access_password",
             "device_thumbnail",
+            "internet_status",
+            "set_internet",
+            "ice_servers",
         ])),
     )
     .expect("failed to run tauri build script");

@@ -27,6 +27,9 @@
     "allow-set-autostart",
     "allow-access-password-status",
     "allow-set-access-password",
-    "allow-device-thumbnail"
+    "allow-device-thumbnail",
+    "allow-internet-status",
+    "allow-set-internet",
+    "allow-ice-servers"
   ]
 }
