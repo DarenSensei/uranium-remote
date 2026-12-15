@@ -2,6 +2,7 @@ import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { ConnectDialog } from "../components/ConnectDialog";
 import { DeviceThumb } from "../components/DeviceThumb";
+import { Icon } from "../components/Icon";
 import { StatusPill } from "../components/StatusPill";
 import { PageHeader, type PageId } from "../layout/AppShell";
 import { useCallback, useEffect, useState } from "react";
@@ -22,6 +23,28 @@ const ROLE_LABEL: Record<Role, string> = {
   both: "Controller and host",
 };
 
+/** Copies the Device ID so it can be read out or sent to the person giving support. */
+function CopyIdButton({ id }: { id: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <Button
+      variant="secondary"
+      onClick={() => {
+        void navigator.clipboard
+          .writeText(id)
+          .then(() => {
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 2000);
+          })
+          .catch(() => setCopied(false));
+      }}
+    >
+      <Icon name="copy" size={16} />
+      {copied ? "Copied" : "Copy ID"}
+    </Button>
+  );
+}
+
 /** Saved (paired) PCs as tiles with their desktop background and a Connect button. */
 function SavedDevices({ devices, onNavigate }: { devices: TrustedDevice[]; onNavigate: (p: PageId) => void }) {
   const [connect, setConnect] = useState<{ device: TrustedDevice; control: boolean } | null>(null);
@@ -36,7 +59,7 @@ function SavedDevices({ devices, onNavigate }: { devices: TrustedDevice[]; onNav
       ) : (
         <ul className="grid grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-4">
           {devices.map((d) => (
-            <li key={d.deviceId} className="flex flex-col gap-2 rounded-lg border border-border p-3">
+            <li key={d.deviceId} className="flex flex-col gap-2 rounded-xl border border-border bg-surface-2/40 p-3 transition-colors hover:border-accent">
               <DeviceThumb deviceId={d.deviceId} name={d.name} refresh={d.role === "host"} />
               <div className="min-w-0">
                 <p className="truncate text-sm font-medium text-text">{d.name}</p>
@@ -100,41 +123,59 @@ export function DashboardPage({
   return (
     <>
       <PageHeader title="Dashboard" description="An overview of this computer and its remote-support status." />
-      <div className="grid grid-cols-3 gap-4">
-        <Card title="This device">
-          <p className="text-lg font-semibold text-text">{name}</p>
-          <p className="mt-1 text-sm text-muted">{ROLE_LABEL[settings.role]}</p>
-          <div className="mt-3">
-            {hosting?.enabled ? (
-              <StatusPill status="ok" label="Ready for connections" />
+      <section className="relative overflow-hidden rounded-2xl border border-border bg-surface p-6">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -right-16 -top-24 h-72 w-72 rounded-full bg-accent opacity-10 blur-3xl"
+        />
+        <div className="relative flex items-start justify-between gap-6">
+          <div className="min-w-0">
+            <p className="text-xs font-semibold uppercase tracking-wider text-muted">This device</p>
+            <p className="mt-1 truncate text-xl font-semibold text-text">{name}</p>
+            <p className="text-sm text-muted">{ROLE_LABEL[settings.role]}</p>
+          </div>
+          {hosting?.enabled ? (
+            <StatusPill status="ok" label="Ready for connections" />
+          ) : (
+            <StatusPill status="warn" label="Starting..." />
+          )}
+        </div>
+        <div className="relative mt-6 flex items-end justify-between gap-6">
+          <div>
+            <p className="text-xs font-medium text-muted">Device ID</p>
+            <p className="mt-1 font-mono text-4xl font-semibold tracking-wider text-accent">
+              {identity?.deviceId ?? "--- --- ---"}
+            </p>
+            {!identity && <p className="mt-1 text-xs text-muted">Available in the desktop app</p>}
+          </div>
+          {identity && <CopyIdButton id={identity.deviceId} />}
+        </div>
+        {identity && (
+          <p className="relative mt-4 border-t border-border pt-3 text-xs text-muted">
+            Fingerprint <span className="ml-2 font-mono text-text">{identity.fingerprint}</span>
+          </p>
+        )}
+      </section>
+      <div className="mt-4 grid grid-cols-2 gap-4">
+        <Card title="Remote sessions">
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-3xl font-semibold text-text">{activeSessions}</p>
+            {activeSessions > 0 ? (
+              <StatusPill status="ok" label={`${activeSessions} active`} />
             ) : (
-              <StatusPill status="warn" label="Starting..." />
+              <StatusPill status="idle" label="Not connected" />
             )}
           </div>
-          <dl className="mt-3 space-y-1 text-sm">
-            <div className="flex gap-2">
-              <dt className="text-muted">Device ID</dt>
-              <dd className="font-mono text-text">{identity?.deviceId ?? "Available in the desktop app"}</dd>
-            </div>
-            {identity && (
-              <div className="flex gap-2">
-                <dt className="text-muted">Fingerprint</dt>
-                <dd className="font-mono text-xs leading-5 text-text">{identity.fingerprint}</dd>
-              </div>
-            )}
-          </dl>
-        </Card>
-        <Card title="Remote sessions">
-          {activeSessions > 0 ? (
-            <StatusPill status="ok" label={`${activeSessions} active`} />
-          ) : (
-            <StatusPill status="idle" label="Not connected" />
-          )}
-          <p className="mt-3 text-sm text-muted">Up to 10 sessions can run at once. Each opens in its own tab.</p>
+          <p className="mt-2 text-sm text-muted">Up to 10 sessions can run at once. Each opens in its own tab.</p>
         </Card>
         <Card title="Paired devices">
-          <p className="text-lg font-semibold text-text">{devices.length}</p>
-          <p className="mt-1 text-sm text-muted">Pair and manage PCs on the Devices page.</p>
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-3xl font-semibold text-text">{devices.length}</p>
+            <Button variant="secondary" onClick={() => onNavigate("devices")}>
+              Manage devices
+            </Button>
+          </div>
+          <p className="mt-2 text-sm text-muted">Pair, connect to and remove PCs on the Devices page.</p>
         </Card>
       </div>
       <SavedDevices devices={devices} onNavigate={onNavigate} />

@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { AppShell, type PageId } from "./layout/AppShell";
 import { Button } from "./components/Button";
+import { FlameMark } from "./components/FlameMark";
+import { Icon } from "./components/Icon";
 import { PairingDialog } from "./components/PairingDialog";
 import { SessionRequestDialog } from "./components/SessionRequestDialog";
 import { DashboardPage } from "./pages/DashboardPage";
@@ -17,15 +19,21 @@ function applyTheme(theme: Theme) {
   else root.dataset.theme = theme;
 }
 
-/** Shown on the supported PC for the whole session. */
+/** Shown on the supported PC for the whole session. Deliberately loud and always on top. */
 function HostSessionBanner({ session }: { session: SessionInfo }) {
   return (
-    <div role="status" className="mb-6 flex items-center justify-between gap-4 rounded-lg border border-warn bg-surface px-4 py-3">
-      <p className="text-sm text-text">
-        <span className="mr-2 inline-block h-2 w-2 rounded-full bg-warn" aria-hidden="true" />
-        <strong>{session.peerName}</strong> is {session.control ? "viewing and controlling" : "viewing"} this PC.
+    <div
+      role="status"
+      className="mb-6 flex items-center justify-between gap-4 rounded-xl border-2 border-warn bg-warn/10 px-5 py-4"
+    >
+      <p className="flex items-center gap-3 text-sm text-text">
+        <span className="ur-pulse inline-block h-3 w-3 rounded-full bg-warn" aria-hidden="true" />
+        <span>
+          <strong>{session.peerName}</strong> is {session.control ? "viewing and controlling" : "viewing"} this PC.
+        </span>
       </p>
       <Button variant="danger" onClick={() => void endSession(session.id)}>
+        <Icon name="power" size={16} />
         End session
       </Button>
     </div>
@@ -79,7 +87,7 @@ export default function App() {
         <HostSessionBanner key={s.id} session={s} />
       ))}
       {lastEnd && (
-        <p role="status" className="mb-4 rounded-md border border-border px-4 py-2 text-sm text-muted">
+        <p role="status" className="mb-4 rounded-lg border border-border bg-surface px-4 py-2 text-sm text-muted">
           The session ended: {lastEnd}.{" "}
           <button type="button" className="underline" onClick={() => setLastEnd(null)}>
             Dismiss
@@ -87,7 +95,7 @@ export default function App() {
         </p>
       )}
       {loadError && (
-        <p role="alert" className="mb-4 rounded-md border border-danger px-4 py-2 text-sm text-danger">
+        <p role="alert" className="mb-4 rounded-lg border border-danger bg-surface px-4 py-2 text-sm text-danger">
           Settings could not be loaded, so defaults are shown. {loadError}
         </p>
       )}
@@ -104,15 +112,22 @@ export default function App() {
 
   return (
     <div className="flex h-full flex-col">
-      <nav aria-label="Sessions" className="flex shrink-0 gap-1 border-b border-border bg-surface-2 px-2 pt-1">
+      <nav aria-label="Sessions" className="flex shrink-0 items-end gap-1 bg-sidebar px-2 pt-1.5">
         {[{ id: 0, label: "Uranium Remote" }, ...viewers.map((v) => ({ id: v.id, label: v.peerName }))].map((t) => (
           <button
             key={t.id}
             type="button"
             aria-current={shownTab === t.id ? "page" : undefined}
             onClick={() => setTab(t.id)}
-            className={`rounded-t-md px-4 py-1.5 text-sm ${shownTab === t.id ? "bg-surface font-semibold text-text" : "text-muted hover:text-text"}`}
+            className={`flex items-center gap-2 rounded-t-lg px-4 py-1.5 text-sm ${
+              shownTab === t.id ? "bg-bg font-semibold text-text" : "text-sidebar-muted hover:text-sidebar-text"
+            }`}
           >
+            {t.id === 0 ? (
+              <FlameMark size={14} />
+            ) : (
+              <span aria-hidden="true" className="h-2 w-2 rounded-full bg-ok" />
+            )}
             {t.label}
           </button>
         ))}

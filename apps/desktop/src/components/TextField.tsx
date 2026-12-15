@@ -18,7 +18,7 @@ export function TextField({ label, hint, error, className = "", ...rest }: TextF
         id={id}
         aria-invalid={error ? true : undefined}
         aria-describedby={describedBy}
-        className={`mt-1 block h-9 w-full rounded-md border bg-surface px-3 text-sm text-text placeholder:text-muted ${error ? "border-danger" : "border-border"}`}
+        className={`mt-1 block h-9 w-full rounded-lg border bg-surface-2 px-3 transition-colors focus:border-accent text-sm text-text placeholder:text-muted ${error ? "border-danger" : "border-border"}`}
         {...rest}
       />
       {error ? (
