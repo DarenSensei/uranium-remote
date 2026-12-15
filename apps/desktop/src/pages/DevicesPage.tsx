@@ -34,6 +34,7 @@ function PairCard({ onPaired, trusted }: { onPaired: () => void; trusted: Truste
   const [found, setFound] = useState<DiscoveredHost[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [address, setAddress] = useState("");
+  const [password, setPassword] = useState("");
   const [pairing, setPairing] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice>(null);
 
@@ -50,23 +51,23 @@ function PairCard({ onPaired, trusted }: { onPaired: () => void; trusted: Truste
   };
 
   /** One step, like typing an ID and pressing Connect: pair first if needed, then ask for a session. */
-  const pair = async (target: string) => {
+  const pair = async (target: string, pw?: string) => {
     setPairing(target);
     setNotice(null);
     const digits = target.replace(/[\s-]/g, "");
     const known = trusted.find((d) => d.role === "host" && d.deviceId.replace(/\s/g, "") === digits);
     try {
       if (known) {
-        setNotice({ kind: "ok", text: `Waiting for the person at ${known.name} to allow the session…` });
-        await startSession(known.deviceId, true);
+        setNotice({ kind: "ok", text: pw ? `Connecting to ${known.name}…` : `Waiting for the person at ${known.name} to allow the session…` });
+        await startSession(known.deviceId, true, pw);
         setNotice(null);
         return;
       }
-      const r = await pairWithHost(target);
+      const r = await pairWithHost(target, pw);
       if (r.result === "paired") {
         onPaired();
-        setNotice({ kind: "ok", text: `Paired with ${r.name}. Waiting for them to allow the session…` });
-        await startSession(r.deviceId, true);
+        setNotice({ kind: "ok", text: pw ? `Paired with ${r.name}. Connecting…` : `Paired with ${r.name}. Waiting for them to allow the session…` });
+        await startSession(r.deviceId, true, pw);
         setNotice(null);
       } else if (r.result === "rejected") {
         setNotice({ kind: "error", text: "The other PC did not approve the pairing." });
@@ -83,8 +84,8 @@ function PairCard({ onPaired, trusted }: { onPaired: () => void; trusted: Truste
   return (
     <Card title="Connect to another PC">
       <p className="text-sm text-muted">
-        The other PC must have "Accept connections" turned on. The first time, both screens show a 6-digit code to
-        compare; after that, the person there only needs to allow each session.
+        The first time, both screens show a 6-digit code to compare; after that, the person there only needs to allow
+        each session. If nobody is at the other PC, type its Device ID and the access password set in its Settings.
       </p>
       <div className="mt-4 flex items-center gap-3">
         <Button variant="secondary" onClick={search} disabled={searching || !inDesktopApp}>
@@ -111,7 +112,7 @@ function PairCard({ onPaired, trusted }: { onPaired: () => void; trusted: Truste
         className="mt-4 flex items-start gap-3"
         onSubmit={(e) => {
           e.preventDefault();
-          if (address.trim()) void pair(address.trim());
+          if (address.trim()) void pair(address.trim(), password || undefined);
         }}
       >
         <TextField
@@ -121,6 +122,15 @@ function PairCard({ onPaired, trusted }: { onPaired: () => void; trusted: Truste
           value={address}
           onChange={(e) => setAddress(e.target.value)}
           spellCheck={false}
+        />
+        <TextField
+          className="w-56"
+          label="Access password (optional)"
+          hint="Only with a Device ID"
+          type="password"
+          autoComplete="off"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
         />
         <Button type="submit" disabled={!address.trim() || pairing !== null || !inDesktopApp} className="mt-6">
           {pairing === address.trim() ? "Connecting…" : "Connect"}

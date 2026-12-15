@@ -184,7 +184,7 @@ function AccessPasswordCard() {
       setIsSet(await setAccessPassword(pw));
       setPw("");
       setConfirm("");
-      setNote({ kind: "ok", text: "Access password saved. Paired PCs that enter it can connect without you pressing Allow." });
+      setNote({ kind: "ok", text: "Access password saved. PCs that enter it with this Device ID can pair and connect without you pressing Allow." });
     } catch (err) {
       setNote({ kind: "error", text: errorText(err) });
     } finally {

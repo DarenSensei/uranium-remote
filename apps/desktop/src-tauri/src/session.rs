@@ -163,6 +163,11 @@ impl Sessions {
         }
     }
 
+    /// Checks the owner's access password (also used to pair without a prompt).
+    pub fn check_access(&self, password: &str) -> Check {
+        self.access.check(password)
+    }
+
     /// The wallpaper thumbnail this host shares, cached for a minute.
     fn own_thumbnail(&self) -> Option<Vec<u8>> {
         if !(self.share_wallpaper)() {

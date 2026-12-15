@@ -103,9 +103,11 @@ export async function discoverHosts(): Promise<DiscoveredHost[]> {
   return invoke<DiscoveredHost[]>("discover_hosts");
 }
 
-export async function pairWithHost(address: string): Promise<PairResult> {
+/** `password`: the other PC's access password, so it pairs with no one there.
+ * Only accepted together with a Device ID (never a bare address). */
+export async function pairWithHost(address: string, password?: string): Promise<PairResult> {
   if (!inDesktopApp) desktopOnly();
-  return invoke<PairResult>("pair_with_host", { address });
+  return invoke<PairResult>("pair_with_host", { address, password: password || null });
 }
 
 export async function answerPairing(requestId: number, approve: boolean): Promise<boolean> {

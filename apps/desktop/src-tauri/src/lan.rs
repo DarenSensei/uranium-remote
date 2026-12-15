@@ -374,12 +374,19 @@ impl Lan {
 
     /// Controller side: pair with a host given by Device ID (looked up on the LAN) or
     /// by IP address. Blocks until done.
-    pub fn pair_with_target(&self, target: &str) -> Result<PairResult, String> {
+    pub fn pair_with_target(&self, target: &str, password: Option<&str>) -> Result<PairResult, String> {
+        let password = password.filter(|p| !p.is_empty());
+        if password.is_some() && normalize_device_id(target).is_none() {
+            return Err("To pair with a password, type the other PC's Device ID (not its IP address).".into());
+        }
         match normalize_device_id(target) {
             Some(digits) => match self.lan_lookup_allowed().and_then(|_| self.find_device(&digits, Duration::from_secs(5))) {
-                Ok(addr) => self.pair_with(addr, Some(format_device_id(&digits))),
+                Ok(addr) => {
+                    let stream = connect(addr)?;
+                    self.pair_over(stream, &addr.to_string(), Some(format_device_id(&digits)), password)
+                }
                 Err(lan_err) => match self.internet_stream(&digits) {
-                    Ok(stream) => self.pair_over(stream, "via connection server", Some(format_device_id(&digits))),
+                    Ok(stream) => self.pair_over(stream, "via connection server", Some(format_device_id(&digits)), password),
                     Err(e) if e.is_empty() => Err(lan_err),
                     Err(e) => Err(e),
                 },
@@ -396,11 +403,21 @@ impl Lan {
             return Err("Another pairing is already in progress.".into());
         }
         let stream = connect(addr)?;
-        self.pair_over(stream, &addr.to_string(), expected_id)
+        self.pair_over(stream, &addr.to_string(), expected_id, None)
     }
 
     /// Controller side: pairs over an open stream (`addr` is only for the log).
-    fn pair_over(&self, stream: TcpStream, addr: &str, expected_id: Option<String>) -> Result<PairResult, String> {
+    fn pair_over(
+        &self,
+        stream: TcpStream,
+        addr: &str,
+        expected_id: Option<String>,
+        password: Option<&str>,
+    ) -> Result<PairResult, String> {
+        // A password is only ever sent to the PC whose key matches the Device ID typed.
+        if password.is_some() && expected_id.is_none() {
+            return Err("Pairing with a password needs the Device ID.".into());
+        }
         if self.pairing_busy.swap(true, Ordering::SeqCst) {
             return Err("Another pairing is already in progress.".into());
         }
@@ -408,14 +425,22 @@ impl Lan {
         let notify = self.notify.clone();
         let pending = self.pending.clone();
         let mut id_mismatch = false;
-        let outcome = pairing::pair_as_controller(stream, &self.identity, &(self.name)(), |o| {
+        let outcome = pairing::pair_as_controller_with(stream, &self.identity, &(self.name)(), password, |o, with_password| {
             if expected_id.as_ref().is_some_and(|want| *want != o.peer_device_id) {
                 id_mismatch = true;
                 return false;
             }
+            if with_password {
+                // No codes to compare: the Device ID check above is the identity check.
+                return true;
+            }
             pending.ask(&notify, "pairing-code", o)
         });
+        let rejected_with_password = password.is_some() && matches!(outcome, Ok(PairOutcome::Rejected));
         let result = self.finish_pairing(outcome, PeerRole::Host, addr);
+        if rejected_with_password {
+            return Err("The other PC refused the access password. Check it, or wait a minute after several wrong tries.".into());
+        }
         if id_mismatch {
             tracing::warn!(%addr, "device at address did not have the requested Device ID");
             return Err("The PC that answered does not have that Device ID. Pairing was cancelled.".into());
@@ -429,7 +454,7 @@ impl Lan {
         role: PeerRole,
         addr: &str,
     ) -> Result<PairResult, String> {
-        finish_pairing(&self.trust, &self.audit, &self.notify, outcome, role, addr)
+        finish_pairing(&self.trust, &self.audit, &self.notify, outcome, role, addr, None)
     }
 
     /// Controller side: confirm a paired host still accepts this device, without a code.
@@ -509,6 +534,7 @@ fn finish_pairing(
     outcome: Result<PairOutcome, PairingError>,
     role: PeerRole,
     addr: &str,
+    detail: Option<&str>,
 ) -> Result<PairResult, String> {
     let peer_addr = Some(addr);
     match outcome {
@@ -525,7 +551,7 @@ fn finish_pairing(
             audit.record(
                 Event::PairingApproved,
                 Peer { device_id: Some(&device_id), name: Some(&peer_name), address: peer_addr },
-                None,
+                detail,
             );
             notify("trusted-changed", serde_json::Value::Null);
             Ok(PairResult::Paired { device_id, name: peer_name })
@@ -580,10 +606,33 @@ impl HostCtx {
                 self.audit.record(Event::PairingRequested, Peer { address: Some(&addr_s), ..Default::default() }, None);
                 let notify = self.notify.clone();
                 let pending = self.pending.clone();
-                let outcome = pairing::pair_as_host(stream, &self.identity, &(self.name)(), |o| {
-                    pending.ask(&notify, "pairing-request", o)
+                let sessions = self.sessions.clone();
+                let audit = self.audit.clone();
+                let mut by_password = false;
+                let outcome = pairing::pair_as_host_with(stream, &self.identity, &(self.name)(), |o, password| match password {
+                    // The owner's access password approves the pairing with nobody at this PC.
+                    Some(p) => match sessions.check_access(p) {
+                        crate::access::Check::Allowed => {
+                            by_password = true;
+                            true
+                        }
+                        why => {
+                            audit.record(
+                                Event::PairingRejected,
+                                Peer { device_id: Some(&o.peer_device_id), name: Some(&o.peer_name), address: Some(&addr_s) },
+                                Some(match why {
+                                    crate::access::Check::LockedOut => "access password locked after repeated failures",
+                                    crate::access::Check::NotSet => "access password used but none is set",
+                                    _ => "wrong access password",
+                                }),
+                            );
+                            false
+                        }
+                    },
+                    None => pending.ask(&notify, "pairing-request", o),
                 });
-                let _ = finish_pairing(&self.trust, &self.audit, &self.notify, outcome, PeerRole::Controller, &addr_s);
+                let detail = by_password.then_some("approved by access password");
+                let _ = finish_pairing(&self.trust, &self.audit, &self.notify, outcome, PeerRole::Controller, &addr_s, detail);
             }
             Mode::Session => {
                 let trust = self.trust.clone();
@@ -798,6 +847,44 @@ mod tests {
         host.lan.stop_hosting();
     }
 
+    #[test]
+    fn pairing_with_access_password_needs_no_one_at_the_host() {
+        // The host user would press Deny on every prompt.
+        let host = side("Home PC", false);
+        let controller = side("Technician PC", true);
+        let port = free_port();
+        host.lan.start_on(format!("127.0.0.1:{port}").parse().unwrap(), false).unwrap();
+        let addr = format!("127.0.0.1:{port}");
+        let host_id = host.identity.device_id();
+        let pair = |pw: Option<&str>, id: Option<String>| {
+            let s = connect(addr.parse().unwrap()).unwrap();
+            controller.lan.pair_over(s, &addr, id, pw)
+        };
+
+        // A password is never sent without a Device ID to check the key against.
+        assert!(pair(Some("letmein123"), None).is_err());
+        // No password set on the host: refused, nothing stored.
+        let e = pair(Some("letmein123"), Some(host_id.clone())).unwrap_err();
+        assert!(e.contains("refused the access password"), "{e}");
+        host.access.set(Some("letmein123")).unwrap();
+        let e = pair(Some("wrongpass1"), Some(host_id.clone())).unwrap_err();
+        assert!(e.contains("refused the access password"), "{e}");
+        thread::sleep(Duration::from_millis(200));
+        assert!(host.trust.lock().unwrap().list().is_empty());
+        assert!(controller.trust.lock().unwrap().list().is_empty());
+
+        // The right password pairs with no prompt, and then a session starts with it too.
+        let r = pair(Some("letmein123"), Some(host_id.clone())).unwrap();
+        assert!(matches!(r, PairResult::Paired { .. }));
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(host.trust.lock().unwrap().list().len(), 1);
+        let ch = controller.lan.connect_paired(&host_id).unwrap();
+        let info = controller.sessions.controller_start(ch, false, Some("letmein123".into())).unwrap();
+        controller.sessions.end(info.id, "test done");
+        thread::sleep(Duration::from_millis(300));
+        host.lan.stop_hosting();
+    }
+
     /// End to end through a real connection server. Needs the relay built:
     /// `URANIUM_RELAY_BIN=..\..\relay\target\debug\uranium-relay.exe cargo test -- --ignored internet`
     #[test]
@@ -848,7 +935,7 @@ mod tests {
 
         // Neither PC is hosting on the LAN, so this can only work through the server.
         let host_id = host.identity.device_id();
-        let r = controller.lan.pair_with_target(&host_id).unwrap();
+        let r = controller.lan.pair_with_target(&host_id, None).unwrap();
         assert!(matches!(r, PairResult::Paired { .. }), "paired through the server");
         thread::sleep(Duration::from_millis(200));
 

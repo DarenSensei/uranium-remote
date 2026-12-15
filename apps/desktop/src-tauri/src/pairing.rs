@@ -103,7 +103,12 @@ enum Msg {
     Commit { hash: String },
     Nonce { value: String },
     Reveal { value: String },
-    Decision { ok: bool },
+    Decision {
+        ok: bool,
+        /// The host's access password, when pairing without anyone at the host (ADR-006).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+    },
     Result { approved: bool },
 }
 
@@ -310,10 +315,24 @@ fn unhex32(s: &str) -> Result<[u8; 32], PairingError> {
 /// Controller side of pairing. `confirm` shows the offer (with the code) to the person
 /// and returns true only if they confirm the codes match.
 pub fn pair_as_controller<S: Read + Write>(
-    mut stream: S,
+    stream: S,
     identity: &Identity,
     my_name: &str,
     confirm: impl FnOnce(&PairOffer) -> bool,
+) -> Result<PairOutcome, PairingError> {
+    pair_as_controller_with(stream, identity, my_name, None, |o, _| confirm(o))
+}
+
+/// Like [`pair_as_controller`], optionally sending the host's access password. With a
+/// password nobody at the host compares codes, so `check(offer, true)` must verify the
+/// host's identity some other way (the caller checks the expected Device ID) before the
+/// password is sent.
+pub fn pair_as_controller_with<S: Read + Write>(
+    mut stream: S,
+    identity: &Identity,
+    my_name: &str,
+    password: Option<&str>,
+    check: impl FnOnce(&PairOffer, bool) -> bool,
 ) -> Result<PairOutcome, PairingError> {
     write_hello(&mut stream, MODE_PAIR)?;
     let mut hs = snow::Builder::new(PAIR_PARAMS.parse()?)
@@ -343,8 +362,13 @@ pub fn pair_as_controller<S: Read + Write>(
     ch.send_msg(&Msg::Reveal { value: hex(&nc) })?;
 
     let o = offer(peer_public, peer_name.clone(), comparison_code(&hh, &nc, &nh));
-    let ok = confirm(&o);
-    ch.send_msg(&Msg::Decision { ok })?;
+    let ok = check(&o, password.is_some());
+    let mut decision = Msg::Decision { ok, password: password.filter(|_| ok).map(str::to_string) };
+    let sent = ch.send_msg(&decision);
+    if let Msg::Decision { password: Some(p), .. } = &mut decision {
+        zeroize::Zeroize::zeroize(p);
+    }
+    sent?;
     if !ok {
         return Ok(PairOutcome::Cancelled);
     }
@@ -358,10 +382,21 @@ pub fn pair_as_controller<S: Read + Write>(
 /// Host side of pairing, after [`read_hello`] returned [`Mode::Pair`]. `approve` shows the
 /// request (with the code) to the host user and returns true only if they approve.
 pub fn pair_as_host<S: Read + Write>(
-    mut stream: S,
+    stream: S,
     identity: &Identity,
     my_name: &str,
     approve: impl FnOnce(&PairOffer) -> bool,
+) -> Result<PairOutcome, PairingError> {
+    pair_as_host_with(stream, identity, my_name, |o, _| approve(o))
+}
+
+/// Like [`pair_as_host`]; `approve(offer, password)` gets the access password if the
+/// controller sent one, and then decides without asking anyone.
+pub fn pair_as_host_with<S: Read + Write>(
+    mut stream: S,
+    identity: &Identity,
+    my_name: &str,
+    approve: impl FnOnce(&PairOffer, Option<&str>) -> bool,
 ) -> Result<PairOutcome, PairingError> {
     let mut hs = snow::Builder::new(PAIR_PARAMS.parse()?)
         .local_private_key(identity.private_key())?
@@ -395,13 +430,17 @@ pub fn pair_as_host<S: Read + Write>(
     }
 
     let o = offer(peer_public, peer_name.clone(), comparison_code(&hh, &nc, &nh));
-    let approved_here = approve(&o);
-    let controller_ok = match ch.recv_msg()? {
-        Msg::Decision { ok } => ok,
+    // The controller decides first (code check, or sends the access password).
+    let (controller_ok, mut password) = match ch.recv_msg()? {
+        Msg::Decision { ok, password } => (ok, password),
         _ => return Err(PairingError::Protocol("expected decision")),
     };
     if !controller_ok {
         return Ok(PairOutcome::Cancelled);
+    }
+    let approved_here = approve(&o, password.as_deref());
+    if let Some(p) = password.as_mut() {
+        zeroize::Zeroize::zeroize(p);
     }
     ch.send_msg(&Msg::Result { approved: approved_here })?;
     Ok(if approved_here { PairOutcome::Approved { peer_public, peer_name } } else { PairOutcome::Rejected })
