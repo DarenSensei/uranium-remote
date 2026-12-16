@@ -527,6 +527,20 @@ pub fn run() {
             tracing::info!(version = %app.package_info().version, "Uranium Remote started");
             Ok(())
         })
+        .on_window_event(|window, event| {
+            // While a session is on, Close only minimises the window so the session is not
+            // cut off by accident. The window stays in the taskbar (never hidden), and the
+            // session can still be ended from its own Disconnect button.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && window.label() == "main"
+                && let Some(state) = window.try_state::<AppState>()
+                && !state.sessions.list().is_empty()
+            {
+                api.prevent_close();
+                let _ = window.minimize();
+                tracing::info!("close pressed during a session; window minimised instead");
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             app_info,
             get_settings,
