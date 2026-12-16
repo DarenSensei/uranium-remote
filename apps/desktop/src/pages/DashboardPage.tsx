@@ -5,8 +5,10 @@ import { DeviceThumb } from "../components/DeviceThumb";
 import { Icon } from "../components/Icon";
 import { StatusPill } from "../components/StatusPill";
 import { PageHeader, type PageId } from "../layout/AppShell";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { PRESENCE_LABEL, type Presence } from "../lib/presence";
 import type { Role, Settings } from "../lib/settings";
+import { useDevicePresence } from "../lib/useDevicePresence";
 import {
   getDeviceIdentity,
   getHostingStatus,
@@ -45,9 +47,17 @@ function CopyIdButton({ id }: { id: string }) {
   );
 }
 
-/** Saved (paired) PCs as tiles with their desktop background and a Connect button. */
+const PRESENCE_STATUS: Record<Presence, "ok" | "idle" | "warn"> = {
+  online: "ok",
+  offline: "idle",
+  checking: "warn",
+};
+
+/** Saved (paired) PCs as tiles with their status, desktop background and a Connect button. */
 function SavedDevices({ devices, onNavigate }: { devices: TrustedDevice[]; onNavigate: (p: PageId) => void }) {
   const [connect, setConnect] = useState<{ device: TrustedDevice; control: boolean } | null>(null);
+  const hostIds = useMemo(() => devices.filter((d) => d.role === "host").map((d) => d.deviceId), [devices]);
+  const presence = useDevicePresence(hostIds);
 
   return (
     <Card title="Saved devices" className="mt-4">
@@ -60,10 +70,22 @@ function SavedDevices({ devices, onNavigate }: { devices: TrustedDevice[]; onNav
         <ul className="grid grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-4">
           {devices.map((d) => (
             <li key={d.deviceId} className="flex flex-col gap-2 rounded-xl border border-border bg-surface-2/40 p-3 transition-colors hover:border-accent">
-              <DeviceThumb deviceId={d.deviceId} name={d.name} refresh={d.role === "host"} />
-              <div className="min-w-0">
-                <p className="truncate text-sm font-medium text-text">{d.name}</p>
-                <p className="font-mono text-xs text-muted">{d.deviceId}</p>
+              <DeviceThumb
+                name={d.name}
+                url={presence[d.deviceId]?.thumbUrl ?? null}
+                offline={presence[d.deviceId]?.presence === "offline"}
+              />
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium text-text">{d.name}</p>
+                  <p className="font-mono text-xs text-muted">{d.deviceId}</p>
+                </div>
+                {d.role === "host" && (
+                  <StatusPill
+                    status={PRESENCE_STATUS[presence[d.deviceId]?.presence ?? "checking"]}
+                    label={PRESENCE_LABEL[presence[d.deviceId]?.presence ?? "checking"]}
+                  />
+                )}
               </div>
               {d.role === "host" ? (
                 <div className="flex gap-2">
