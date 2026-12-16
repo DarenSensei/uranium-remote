@@ -54,8 +54,37 @@ npm run tauri build
 ```
 
 Output: `apps\desktop\src-tauri\target\release\bundle\nsis\Uranium Remote_<version>_x64-setup.exe`.
-The installer is per-user and needs no administrator rights. It is **unsigned**, so Windows
-SmartScreen shows a warning; code signing is a release-phase decision (readiness review D13).
+The installer is per-user and needs no administrator rights.
+
+### Digital signature (free, self-signed)
+
+Release builds are signed as **Engr. Arward Daren Nebrea** with a free self-signed certificate.
+Create the certificate once on the PC that builds releases:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File apps\desktop\src-tauri\scripts\new-signing-cert.ps1
+```
+
+The private key stays in your Windows certificate store (current user, not exportable) and is never
+saved as a file or committed. After that, `npm run tauri build` signs the app, the uninstaller and the
+installer automatically. On a PC without the certificate the build still works, unsigned, with a warning.
+
+Check a signature:
+
+```powershell
+Get-AuthenticodeSignature ".\apps\desktop\src-tauri\target\release\bundle\nsis\*.exe" | Format-List Status, SignerCertificate
+```
+
+What a self-signed signature does and does not do:
+
+- Your name appears in the file's **Properties > Digital Signatures** tab, and anyone can tell if the
+  file was changed after signing.
+- Windows does not know your certificate, so other PCs still see "Unknown publisher" and a SmartScreen
+  warning. A customer who wants your name shown can import `signing\Uranium-Remote-Publisher.cer`
+  once (current user: Trusted Root and Trusted Publishers). Only do that on PCs you manage.
+- Removing the warning for everyone needs a paid certificate from a public certificate authority
+  (cheapest seen in Dec 2026: Certum Open Source, about EUR 25 to 69 a year). The build would use it
+  with no code change other than the certificate lookup in `scripts/sign-windows.ps1`.
 
 ## Where the app keeps its files
 

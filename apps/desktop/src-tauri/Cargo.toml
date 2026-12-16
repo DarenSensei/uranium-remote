@@ -2,7 +2,7 @@
 name = "uranium-remote"
 version = "0.1.0"
 description = "Uranium Remote: private Windows remote support desktop app"
-authors = ["Uranium Remote"]
+authors = ["Engr. Arward Daren Nebrea, CCSA"]
 edition = "2024"
 publish = false
 

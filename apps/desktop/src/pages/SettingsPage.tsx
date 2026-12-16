@@ -447,6 +447,9 @@ export function SettingsPage({ settings, version, onSaved }: SettingsPageProps) 
       <Card title="About" className="mt-8">
         <p className="text-sm text-text">Uranium Remote {version}</p>
         <p className="mt-1 text-sm text-muted">Private Windows remote support for your own PCs and customers.</p>
+        <p className="mt-3 text-sm text-text">
+          Developed by: <span className="font-semibold">Engr. Arward Daren Nebrea, CCSA</span>
+        </p>
       </Card>
     </>
   );
