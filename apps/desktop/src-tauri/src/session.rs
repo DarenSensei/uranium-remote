@@ -402,7 +402,7 @@ impl Sessions {
                 #[cfg(windows)]
                 let ok = crate::desktop::is_valid_thumbnail(&bytes);
                 #[cfg(not(windows))]
-                let ok = false;
+                let ok = thumbnail_ok(&bytes);
                 ok.then_some(bytes)
             }
             Ok(Msg::InfoReply { thumbnail: false }) => None,
@@ -500,6 +500,15 @@ impl Sessions {
         }
         send(&writer, &Msg::Input { events })
     }
+}
+
+/// Same check as `desktop::is_valid_thumbnail` (Windows), for the Android controller:
+/// a small JPEG no larger than 256 x 144.
+#[cfg(not(windows))]
+fn thumbnail_ok(bytes: &[u8]) -> bool {
+    bytes.len() <= 48 * 1024
+        && bytes.starts_with(&[0xFF, 0xD8])
+        && image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg).is_ok_and(|i| i.width() <= 256 && i.height() <= 144)
 }
 
 #[cfg(windows)]

@@ -1,5 +1,19 @@
 @import "tailwindcss";
 
+/* Android draws the app edge to edge; keep content clear of the status and gesture bars. */
+.ur-safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.ur-safe-top {
+  padding-top: env(safe-area-inset-top);
+}
+.ur-safe {
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
 /*
  * Uranium Remote design tokens (UR-S1-07, green flame refresh). Documented in docs/DESIGN_SYSTEM.md.
  * Components use the Tailwind names below (bg-surface, text-muted, ...), never raw hex.

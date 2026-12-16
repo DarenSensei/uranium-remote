@@ -70,3 +70,23 @@ Set `URANIUM_LOG=debug` before starting the app for more detailed logs.
 
 - **`Could not resolve host: static.crates.io`** during a Rust build: a DNS timeout on the
   local network. Retry, or run `$env:CARGO_NET_RETRY='10'; cargo fetch` from `apps\desktop\src-tauri`.
+
+## Android app (ADR-009)
+
+The same app builds for Android phones as a controller. Extra tools, all free:
+
+| Tool | How |
+| --- | --- |
+| Android Studio (includes the SDK and a JDK) | https://developer.android.com/studio |
+| SDK Platform 37, Build-Tools 35, NDK 27.2.12479018 | Android Studio > SDK Manager |
+| Rust Android targets | `rustup target add aarch64-linux-android armv7-linux-androideabi` |
+
+```powershell
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+$env:NDK_HOME = "$env:ANDROID_HOME\ndk\27.2.12479018"
+cd apps\desktop
+npx tauri android build --target aarch64 --apk   # release APK, unsigned
+npx tauri android dev                             # run on a phone connected with USB debugging
+```
+
+Sign release APKs with your own key (`apksigner`); never commit the keystore.

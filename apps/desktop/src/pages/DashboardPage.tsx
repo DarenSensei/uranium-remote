@@ -5,6 +5,7 @@ import { DeviceThumb } from "../components/DeviceThumb";
 import { Icon } from "../components/Icon";
 import { StatusPill } from "../components/StatusPill";
 import { PageHeader, type PageId } from "../layout/AppShell";
+import { isPhone } from "../lib/platform";
 import { useCallback, useEffect, useState } from "react";
 import type { Role, Settings } from "../lib/settings";
 import {
@@ -122,7 +123,10 @@ export function DashboardPage({
   }, [refresh]);
   return (
     <>
-      <PageHeader title="Dashboard" description="An overview of this computer and its remote-support status." />
+      <PageHeader
+        title="Dashboard"
+        description={isPhone ? "Your saved PCs. Tap one to connect." : "An overview of this computer and its remote-support status."}
+      />
       <section className="relative overflow-hidden rounded-2xl border border-border bg-surface p-6">
         <div
           aria-hidden="true"
@@ -132,9 +136,9 @@ export function DashboardPage({
           <div className="min-w-0">
             <p className="text-xs font-semibold uppercase tracking-wider text-muted">This device</p>
             <p className="mt-1 truncate text-xl font-semibold text-text">{name}</p>
-            <p className="text-sm text-muted">{ROLE_LABEL[settings.role]}</p>
+            <p className="text-sm text-muted">{isPhone ? "Phone (gives support)" : ROLE_LABEL[settings.role]}</p>
           </div>
-          {hosting?.enabled ? (
+          {isPhone ? null : hosting?.enabled ? (
             <StatusPill status="ok" label="Ready for connections" />
           ) : (
             <StatusPill status="warn" label="Starting..." />
@@ -143,7 +147,7 @@ export function DashboardPage({
         <div className="relative mt-6 flex items-end justify-between gap-6">
           <div>
             <p className="text-xs font-medium text-muted">Device ID</p>
-            <p className="mt-1 font-mono text-4xl font-semibold tracking-wider text-accent">
+            <p className={`mt-1 font-mono font-semibold tracking-wider text-accent ${isPhone ? "text-3xl" : "text-4xl"}`}>
               {identity?.deviceId ?? "--- --- ---"}
             </p>
             {!identity && <p className="mt-1 text-xs text-muted">Available in the desktop app</p>}
@@ -156,7 +160,7 @@ export function DashboardPage({
           </p>
         )}
       </section>
-      <div className="mt-4 grid grid-cols-2 gap-4">
+      <div className={`mt-4 grid gap-4 ${isPhone ? "grid-cols-1" : "grid-cols-2"}`}>
         <Card title="Remote sessions">
           <div className="flex items-center justify-between gap-3">
             <p className="text-3xl font-semibold text-text">{activeSessions}</p>
@@ -166,7 +170,9 @@ export function DashboardPage({
               <StatusPill status="idle" label="Not connected" />
             )}
           </div>
-          <p className="mt-2 text-sm text-muted">Up to 10 sessions can run at once. Each opens in its own tab.</p>
+          <p className="mt-2 text-sm text-muted">
+            {isPhone ? "Each session opens full screen; switch between them with the tabs." : "Up to 10 sessions can run at once. Each opens in its own tab."}
+          </p>
         </Card>
         <Card title="Paired devices">
           <div className="flex items-center justify-between gap-3">
