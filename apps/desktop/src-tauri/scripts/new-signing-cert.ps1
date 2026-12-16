@@ -20,9 +20,14 @@
 [CmdletBinding()]
 param(
   [switch]$TrustOnThisPC,
-  [string]$OutDir = (Join-Path $PSScriptRoot '..\..\..\..\signing')
+  [string]$OutDir
 )
 $ErrorActionPreference = 'Stop'
+# $PSScriptRoot is empty inside param() defaults on Windows PowerShell 5.1, so resolve it here.
+if (-not $OutDir) {
+  $scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+  $OutDir = Join-Path $scriptDir '..\..\..\..\signing'
+}
 $subject = 'CN=Engr. Arward Daren Nebrea, O=Uranium Remote'
 
 $existing = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert |
