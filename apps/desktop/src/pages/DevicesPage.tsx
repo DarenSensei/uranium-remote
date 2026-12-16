@@ -1,3 +1,4 @@
+import { isPhone } from "../lib/platform";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "../components/Button";
 import { ConnectDialog } from "../components/ConnectDialog";
@@ -109,14 +110,14 @@ function PairCard({ onPaired, trusted }: { onPaired: () => void; trusted: Truste
         </ul>
       )}
       <form
-        className="mt-4 flex items-start gap-3"
+        className={isPhone ? "mt-4 flex flex-col gap-3" : "mt-4 flex items-start gap-3"}
         onSubmit={(e) => {
           e.preventDefault();
           if (address.trim()) void pair(address.trim(), password || undefined);
         }}
       >
         <TextField
-          className="w-72"
+          className={isPhone ? "w-full" : "w-72"}
           label="Or type its Device ID or IP address"
           hint="Shown on the other PC's Dashboard, for example 594 515 446"
           value={address}
@@ -124,7 +125,7 @@ function PairCard({ onPaired, trusted }: { onPaired: () => void; trusted: Truste
           spellCheck={false}
         />
         <TextField
-          className="w-56"
+          className={isPhone ? "w-full" : "w-56"}
           label="Access password (optional)"
           hint="Only with a Device ID"
           type="password"
@@ -132,7 +133,7 @@ function PairCard({ onPaired, trusted }: { onPaired: () => void; trusted: Truste
           value={password}
           onChange={(e) => setPassword(e.target.value)}
         />
-        <Button type="submit" disabled={!address.trim() || pairing !== null || !inDesktopApp} className="mt-6">
+        <Button type="submit" disabled={!address.trim() || pairing !== null || !inDesktopApp} className={isPhone ? "" : "mt-6"}>
           {pairing === address.trim() ? "Connecting…" : "Connect"}
         </Button>
       </form>
@@ -253,11 +254,11 @@ export function DevicesPage() {
 
   return (
     <>
-      <PageHeader title="Devices" description="Pair with other PCs and manage the ones you trust." />
+      <PageHeader title="Devices" description={isPhone ? "Pair this phone with your PCs and manage the ones you trust." : "Pair with other PCs and manage the ones you trust."} />
       {!inDesktopApp && (
         <p className="mb-4 text-sm text-warn">Pairing works only in the desktop app. This browser preview shows the layout.</p>
       )}
-      <div className="grid grid-cols-2 gap-4">
+      <div className={isPhone ? "flex flex-col gap-4" : "grid grid-cols-2 gap-4"}>
         <PairCard onPaired={refresh} trusted={devices} />
       </div>
       <div className="mt-4">

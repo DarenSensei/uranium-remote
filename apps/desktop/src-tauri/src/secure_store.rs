@@ -18,8 +18,11 @@ pub enum SecureStoreError {
     /// The input was too large for DPAPI.
     TooLarge,
     /// DPAPI is only available on Windows. Built only on other platforms.
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg_attr(any(windows, target_os = "android"), allow(dead_code))]
     Unsupported,
+    /// Android Keystore refused the operation, or the blob is damaged.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    Keystore(String),
 }
 
 impl std::fmt::Display for SecureStoreError {
@@ -28,6 +31,7 @@ impl std::fmt::Display for SecureStoreError {
             Self::Dpapi(code) => write!(f, "Windows DPAPI error {code}"),
             Self::TooLarge => write!(f, "secret is too large to protect"),
             Self::Unsupported => write!(f, "secret protection needs Windows"),
+            Self::Keystore(e) => write!(f, "Android Keystore error: {e}"),
         }
     }
 }
@@ -120,7 +124,10 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "android")]
+use crate::android::keystore as imp;
+
+#[cfg(not(any(windows, target_os = "android")))]
 mod imp {
     use super::SecureStoreError;
     use zeroize::Zeroizing;

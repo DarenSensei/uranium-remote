@@ -10,6 +10,7 @@ import { DevicesPage } from "./pages/DevicesPage";
 import { SessionsPage } from "./pages/SessionsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { ViewerPage } from "./pages/ViewerPage";
+import { isPhone } from "./lib/platform";
 import { DEFAULT_SETTINGS, type Settings, type Theme } from "./lib/settings";
 import { endSession, getAppInfo, getSettings, listSessions, onAppEvent, type SessionInfo } from "./lib/tauri";
 
@@ -112,14 +113,14 @@ export default function App() {
 
   return (
     <div className="flex h-full flex-col">
-      <nav aria-label="Sessions" className="flex shrink-0 items-end gap-1 bg-sidebar px-2 pt-1.5">
+      <nav aria-label="Sessions" className={`flex shrink-0 items-end gap-1 overflow-x-auto bg-sidebar px-2 pt-1.5 ${isPhone ? "ur-safe-top" : ""}`}>
         {[{ id: 0, label: "Uranium Remote" }, ...viewers.map((v) => ({ id: v.id, label: v.peerName }))].map((t) => (
           <button
             key={t.id}
             type="button"
             aria-current={shownTab === t.id ? "page" : undefined}
             onClick={() => setTab(t.id)}
-            className={`flex items-center gap-2 rounded-t-lg px-4 py-1.5 text-sm ${
+            className={`flex shrink-0 items-center gap-2 rounded-t-lg px-4 py-1.5 text-sm ${
               shownTab === t.id ? "bg-bg font-semibold text-text" : "text-sidebar-muted hover:text-sidebar-text"
             }`}
           >

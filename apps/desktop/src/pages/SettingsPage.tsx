@@ -1,3 +1,4 @@
+import { isPhone } from "../lib/platform";
 import { useEffect, useState, type FormEvent } from "react";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
@@ -303,7 +304,7 @@ const ROLES: { value: Role; label: string; hint: string }[] = [
 ];
 
 const THEMES: { value: Theme; label: string }[] = [
-  { value: "system", label: "Match Windows" },
+  { value: "system", label: isPhone ? "Match phone" : "Match Windows" },
   { value: "light", label: "Light" },
   { value: "dark", label: "Dark" },
 ];
@@ -343,11 +344,12 @@ export function SettingsPage({ settings, version, onSaved }: SettingsPageProps) 
 
   return (
     <>
-      <PageHeader title="Settings" description="Settings are stored only on this computer. Passwords and keys are kept only in protected storage." />
+      <PageHeader title="Settings" description="Settings are stored only on this device. Passwords and keys are kept only in protected storage." />
       <div className="mb-4 flex flex-col gap-4">
-        <AccessPasswordCard />
+        {/* A phone only connects to PCs (ADR-009), so host-only settings are left out. */}
+        {!isPhone && <AccessPasswordCard />}
         <InternetCard />
-        <StartupCard />
+        {!isPhone && <StartupCard />}
       </div>
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         <Card title="Device">
@@ -365,7 +367,7 @@ export function SettingsPage({ settings, version, onSaved }: SettingsPageProps) 
             onBlur={() => setNameError(validateDisplayName(draft.deviceDisplayName))}
             className="max-w-md"
           />
-          <fieldset className="mt-5">
+          <fieldset className={isPhone ? "hidden" : "mt-5"}>
             <legend className="text-sm font-medium text-text">Role</legend>
             <div className="mt-2 flex flex-col gap-2">
               {ROLES.map((r) => (
@@ -388,7 +390,7 @@ export function SettingsPage({ settings, version, onSaved }: SettingsPageProps) 
           </fieldset>
         </Card>
 
-        <Card title="Privacy">
+        {!isPhone && <Card title="Privacy">
           <label className="flex items-start gap-3 text-sm">
             <input
               type="checkbox"
@@ -403,7 +405,7 @@ export function SettingsPage({ settings, version, onSaved }: SettingsPageProps) 
               </span>
             </span>
           </label>
-        </Card>
+        </Card>}
 
         <Card title="Appearance">
           <fieldset>
@@ -447,6 +449,7 @@ export function SettingsPage({ settings, version, onSaved }: SettingsPageProps) 
       <Card title="About" className="mt-8">
         <p className="text-sm text-text">Uranium Remote {version}</p>
         <p className="mt-1 text-sm text-muted">Private Windows remote support for your own PCs and customers.</p>
+        {isPhone && <p className="mt-1 text-sm text-muted">This phone can connect to PCs. PCs cannot connect to this phone.</p>}
       </Card>
     </>
   );

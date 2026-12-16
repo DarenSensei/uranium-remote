@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { FlameMark } from "../components/FlameMark";
 import { Icon, type IconName } from "../components/Icon";
+import { isPhone } from "../lib/platform";
 
 export type PageId = "dashboard" | "devices" | "sessions" | "settings";
 
@@ -18,7 +19,45 @@ interface AppShellProps {
   children: ReactNode;
 }
 
-export function AppShell({ page, onNavigate, version, children }: AppShellProps) {
+/** Phone layout: a slim top bar, the page, and tabs along the bottom within thumb reach. */
+function PhoneShell({ page, onNavigate, children }: AppShellProps) {
+  return (
+    <div className="ur-safe flex h-full flex-col">
+      <header className="flex shrink-0 items-center gap-3 bg-sidebar px-4 py-3 text-sidebar-text">
+        <FlameMark size={28} tile />
+        <p className="text-sm font-bold tracking-[0.18em]">
+          URANIUM <span className="font-semibold tracking-[0.2em] text-sidebar-accent">REMOTE</span>
+        </p>
+      </header>
+      <main className="min-h-0 flex-1 overflow-y-auto">
+        <div className="px-4 py-4">{children}</div>
+      </main>
+      <nav aria-label="Main" className="grid shrink-0 grid-cols-4 border-t border-white/10 bg-sidebar">
+        {NAV.map((item) => {
+          const active = item.id === page;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              aria-current={active ? "page" : undefined}
+              onClick={() => onNavigate(item.id)}
+              className={`flex min-h-14 flex-col items-center justify-center gap-1 text-[11px] font-medium ${
+                active ? "text-sidebar-accent" : "text-sidebar-muted"
+              }`}
+            >
+              <Icon name={item.icon} size={22} />
+              {item.label}
+            </button>
+          );
+        })}
+      </nav>
+    </div>
+  );
+}
+
+export function AppShell(props: AppShellProps) {
+  if (isPhone) return <PhoneShell {...props} />;
+  const { page, onNavigate, version, children } = props;
   return (
     <div className="flex h-full min-w-[1024px]">
       <aside className="flex w-60 shrink-0 flex-col bg-sidebar text-sidebar-text">

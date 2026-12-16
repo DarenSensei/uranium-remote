@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../components/Button";
+import { PhoneStage } from "../components/PhoneViewer";
 import { StatusPill } from "../components/StatusPill";
+import { isPhone } from "../lib/platform";
 import { toInput, videoPoint } from "../lib/keys";
 import { endSession, errorText, iceServers, viewerInput, viewerOffer, type InputEvent, type SessionInfo } from "../lib/tauri";
 
@@ -163,20 +165,22 @@ export function ViewerPage({ session, visible }: { session: SessionInfo; visible
   };
 
   return (
-    <div className={`h-full flex-col bg-black ${visible ? "flex" : "hidden"}`}>
-      <header className="flex items-center justify-between gap-4 border-b border-border bg-surface px-4 py-2">
-        <div className="flex items-center gap-3">
+    <div className={`relative h-full flex-col bg-black ${visible ? "flex" : "hidden"}`}>
+      <header
+        className={`flex items-center justify-between border-b border-border bg-surface ${isPhone ? "gap-2 px-2 py-1.5" : "gap-4 px-4 py-2"}`}
+      >
+        <div className="flex min-w-0 items-center gap-3">
           <StatusPill
             status={state === "live" ? "ok" : state === "failed" ? "danger" : "warn"}
             label={state === "live" ? "Connected" : state === "failed" ? "Not connected" : "Connecting…"}
           />
-          <span className="text-sm text-text">
-            {session.peerName} <span className="text-muted">(ID {session.peerDeviceId})</span>
+          <span className="truncate text-sm text-text">
+            {session.peerName} {!isPhone && <span className="text-muted">(ID {session.peerDeviceId})</span>}
           </span>
-          <span className="text-xs text-muted">{session.control ? "View and control" : "View only"}</span>
+          {!isPhone && <span className="text-xs text-muted">{session.control ? "View and control" : "View only"}</span>}
         </div>
         <div className="flex items-center gap-4">
-          {quality && state === "live" && (
+          {quality && state === "live" && !isPhone && (
             <span className="font-mono text-xs text-muted" aria-label="Connection quality">
               {quality.width}×{quality.height} · {quality.fps} fps · {quality.kbps} kbit/s
               {quality.rttMs !== null ? ` · ${quality.rttMs} ms` : ""}
@@ -188,6 +192,9 @@ export function ViewerPage({ session, visible }: { session: SessionInfo; visible
       {error && (
         <p role="alert" className="bg-surface px-4 py-2 text-sm text-danger">{error}</p>
       )}
+      {isPhone ? (
+        <PhoneStage videoRef={videoRef} peerName={session.peerName} control={session.control} send={push} />
+      ) : (
       <div className="relative min-h-0 flex-1">
         <video
           ref={videoRef}
@@ -228,7 +235,11 @@ export function ViewerPage({ session, visible }: { session: SessionInfo; visible
           <p className="absolute inset-0 flex items-center justify-center text-sm text-white/80">Starting video…</p>
         )}
       </div>
-      {session.control && (
+      )}
+      {isPhone && state === "connecting" && (
+        <p className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-white/80">Starting video…</p>
+      )}
+      {session.control && !isPhone && (
         <p className="bg-surface px-4 py-1 text-xs text-muted">
           Click the screen to send your keyboard and mouse. The Windows key, Ctrl+Alt+Del and administrator windows are not
           controlled from here.

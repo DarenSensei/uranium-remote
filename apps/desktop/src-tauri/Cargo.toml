@@ -40,6 +40,12 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Media
 windows-capture = "=2.0.1"
 str0m = { version = "=0.26.0", default-features = false, features = ["wincrypto"] }
 
+# Android (ADR-009): Android Keystore and the Wi-Fi multicast lock are reached through JNI.
+# Both crates are already in the lockfile through Tauri; pinned to those versions.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "=0.21.1"
+ndk-context = "=0.1.1"
+
 [dev-dependencies]
 tempfile = "3"
 

@@ -5,7 +5,12 @@
 //! discovery and pairing ("pair once"). Screen capture and input control are not
 //! wired into the app yet (Sprint 3).
 
+// The phone build is a controller only (ADR-009), so host-side code is unused there.
+#![cfg_attr(mobile, allow(dead_code))]
+
 mod access;
+#[cfg(target_os = "android")]
+mod android;
 mod audit;
 #[cfg(windows)]
 mod desktop;
@@ -103,6 +108,10 @@ fn hosting_status(state: tauri::State<'_, AppState>) -> lan::HostingStatus {
 
 #[tauri::command]
 fn set_hosting(enabled: bool, state: tauri::State<'_, AppState>) -> Result<lan::HostingStatus, String> {
+    #[cfg(mobile)]
+    if enabled {
+        return Err("This phone can connect to PCs, but cannot accept connections yet.".into());
+    }
     let status = if enabled { state.lan.start_hosting(hosting_port())? } else { state.lan.stop_hosting() };
     // Remember the choice so hosting resumes when the app starts again.
     let mut s = state.settings.lock().expect("settings lock poisoned");
@@ -393,6 +402,18 @@ fn profile_dir(base: PathBuf) -> PathBuf {
     }
 }
 
+/// A PC reaching this device through a connection server. Phones do not accept
+/// connections yet (ADR-009), so the stream is closed straight away there.
+fn accept_incoming(lan: &lan::Lan, stream: std::net::TcpStream) {
+    #[cfg(mobile)]
+    {
+        let _ = (lan, stream);
+        tracing::info!("incoming connection closed: this phone does not accept connections");
+    }
+    #[cfg(not(mobile))]
+    lan.handle_relayed(stream);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -445,6 +466,7 @@ pub fn run() {
                     let h = handle.clone();
                     std::thread::spawn(move || {
                         if let Some(w) = h.get_webview_window("main") {
+                            #[cfg(desktop)]
                             let _ = w.unminimize();
                             let _ = w.show();
                             let _ = w.set_focus();
@@ -483,7 +505,11 @@ pub fn run() {
             // tools. This is safe because every connection still needs pairing approval,
             // and every session needs Allow or the owner's access password. If the network
             // is not ready yet (for example right after sign-in), keep trying for a while.
+            //
+            // On Android the phone is a controller only (ADR-009, Stage A): it never accepts
+            // connections, because it cannot share its screen yet.
             let hosting_lan = lan.clone();
+            #[cfg(not(mobile))]
             std::thread::spawn(move || {
                 for attempt in 0..60 {
                     match hosting_lan.start_hosting(hosting_port()) {
@@ -503,13 +529,19 @@ pub fn run() {
             });
             let thumbs_dir = data_dir.join("thumbs");
             let net = net::Net::load(identity.clone(), &data_dir);
+            #[cfg(mobile)]
+            {
+                drop(hosting_lan);
+                #[cfg(target_os = "android")]
+                android::acquire_multicast_lock();
+            }
             let relayed_lan = lan.clone();
-            net.set_incoming(Arc::new(move |stream| relayed_lan.handle_relayed(stream)));
+            net.set_incoming(Arc::new(move |stream| accept_incoming(&relayed_lan, stream)));
             lan.set_internet(net.clone());
             net.start();
             let public = public::PublicNet::new(&identity);
             let tunneled_lan = lan.clone();
-            public.set_incoming(Arc::new(move |stream| tunneled_lan.handle_relayed(stream)));
+            public.set_incoming(Arc::new(move |stream| accept_incoming(&tunneled_lan, stream)));
             lan.set_public(public.clone());
             if settings.lock().expect("settings lock").use_online_servers {
                 public.set_enabled(true);
@@ -537,6 +569,7 @@ pub fn run() {
                 && !state.sessions.list().is_empty()
             {
                 api.prevent_close();
+                #[cfg(desktop)]
                 let _ = window.minimize();
                 tracing::info!("close pressed during a session; window minimised instead");
             }
