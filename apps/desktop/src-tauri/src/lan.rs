@@ -109,6 +109,8 @@ pub struct Lan {
     sessions: Arc<Sessions>,
     hosting: Mutex<Option<Hosting>>,
     pairing_busy: Arc<AtomicBool>,
+    /// When each paired controller last had a connection written to the audit log.
+    contact_logged: Arc<Mutex<HashMap<String, Instant>>>,
     /// Internet connections through the owner's connection server (ADR-007), if set up.
     internet: std::sync::OnceLock<Arc<crate::net::Net>>,
     /// Built-in Internet connections through free public servers (ADR-008).
@@ -181,6 +183,7 @@ impl Lan {
             sessions,
             hosting: Mutex::new(None),
             pairing_busy: Arc::new(AtomicBool::new(false)),
+            contact_logged: Arc::new(Mutex::new(HashMap::new())),
             internet: std::sync::OnceLock::new(),
             public: std::sync::OnceLock::new(),
         }
@@ -305,6 +308,7 @@ impl Lan {
             pending: self.pending.clone(),
             busy: self.pairing_busy.clone(),
             sessions: self.sessions.clone(),
+            contact_logged: self.contact_logged.clone(),
         }
     }
 
@@ -595,6 +599,22 @@ struct HostCtx {
     pending: Arc<Pending>,
     busy: Arc<AtomicBool>,
     sessions: Arc<Sessions>,
+    contact_logged: Arc<Mutex<HashMap<String, Instant>>>,
+}
+
+/// Paired PCs check every half minute whether this host is online. Their connections
+/// still go to the audit log, but at most once per PC in this window, so the log keeps
+/// a record of contact without filling up. Session requests are always logged.
+const CONTACT_LOG_EVERY: Duration = Duration::from_secs(15 * 60);
+
+/// True when a connection from `device_id` should be written to the audit log now.
+fn should_log_contact(seen: &mut HashMap<String, Instant>, device_id: &str, now: Instant) -> bool {
+    seen.retain(|_, at| now.duration_since(*at) < CONTACT_LOG_EVERY);
+    if seen.contains_key(device_id) {
+        return false;
+    }
+    seen.insert(device_id.to_string(), now);
+    true
 }
 
 impl HostCtx {
@@ -656,11 +676,14 @@ impl HostCtx {
                 match result {
                     Ok(mut ch) => {
                         let id = device_id_for(ch.peer_public());
-                        self.audit.record(
-                            Event::TrustedConnectionAccepted,
-                            Peer { device_id: Some(&id), address: Some(&addr_s), ..Default::default() },
-                            None,
-                        );
+                        let log = should_log_contact(&mut self.contact_logged.lock().expect("contact lock"), &id, Instant::now());
+                        if log {
+                            self.audit.record(
+                                Event::TrustedConnectionAccepted,
+                                Peer { device_id: Some(&id), address: Some(&addr_s), ..Default::default() },
+                                None,
+                            );
+                        }
                         if ch.send(HOST_HELLO).is_ok() {
                             let ip = ch.local_ip().unwrap_or(addr.ip());
                             self.sessions.host_accept(ch, ip);
@@ -675,6 +698,21 @@ impl HostCtx {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod contact_tests {
+    use super::*;
+
+    #[test]
+    fn contact_is_logged_once_per_window_per_pc() {
+        let mut seen = HashMap::new();
+        let t0 = Instant::now();
+        assert!(should_log_contact(&mut seen, "111", t0));
+        assert!(!should_log_contact(&mut seen, "111", t0 + Duration::from_secs(30)));
+        assert!(should_log_contact(&mut seen, "222", t0 + Duration::from_secs(30)), "other PCs are separate");
+        assert!(should_log_contact(&mut seen, "111", t0 + CONTACT_LOG_EVERY), "logged again after the window");
     }
 }
 

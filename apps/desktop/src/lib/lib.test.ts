@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { MAX_DISPLAY_NAME_CHARS, validateDisplayName } from "./settings";
 import { sampleDevicesEnabled } from "./sampleDevices";
+import { CHECK_EVERY_MS, INITIAL_PRESENCE, WALLPAPER_EVERY_MS, nextCheckKind } from "./presence";
 
 describe("validateDisplayName", () => {
   it("accepts an empty name and a normal name", () => {
@@ -33,5 +34,22 @@ describe("sampleDevicesEnabled", () => {
 
   it("is on only in development with the flag", () => {
     expect(sampleDevicesEnabled({ DEV: true, VITE_SAMPLE_DEVICES: "true" })).toBe(true);
+  });
+});
+
+describe("nextCheckKind", () => {
+  const now = 1_000_000_000;
+
+  it("asks for the wallpaper first and whenever the PC was not known to be online", () => {
+    expect(nextCheckKind(INITIAL_PRESENCE, now)).toBe("wallpaper");
+    expect(nextCheckKind({ presence: "offline", wallpaperAt: now - 1000 }, now)).toBe("wallpaper");
+  });
+
+  it("only pings an online PC whose wallpaper is recent", () => {
+    expect(nextCheckKind({ presence: "online", wallpaperAt: now - CHECK_EVERY_MS }, now)).toBe("ping");
+  });
+
+  it("asks for the wallpaper again once it is stale", () => {
+    expect(nextCheckKind({ presence: "online", wallpaperAt: now - WALLPAPER_EVERY_MS }, now)).toBe("wallpaper");
   });
 });

@@ -87,7 +87,11 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
     }
 }
 
-fn wallpaper_path() -> Option<std::path::PathBuf> {
+/// Where the desktop background may be, best first: the file the owner picked, then the
+/// copy Windows keeps (slideshows and Spotlight use it, and it is a JPEG even when the
+/// picked file is a format this app cannot read, such as WebP or HEIC).
+fn wallpaper_paths() -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
     let mut buf = [0u16; 1024];
     let ok = unsafe {
         SystemParametersInfoW(
@@ -99,25 +103,32 @@ fn wallpaper_path() -> Option<std::path::PathBuf> {
     };
     if ok.is_ok() {
         let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        let p = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len]));
-        if len > 0 && p.is_file() {
-            return Some(p);
+        if len > 0 {
+            out.push(std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len])));
         }
     }
-    // Slideshows and Spotlight keep the current picture here.
-    let t = std::path::PathBuf::from(std::env::var_os("APPDATA")?).join(r"Microsoft\Windows\Themes\TranscodedWallpaper");
-    t.is_file().then_some(t)
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        let t = std::path::PathBuf::from(appdata).join(r"Microsoft\Windows\Themes\TranscodedWallpaper");
+        if !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    out
 }
 
 /// A small JPEG of the desktop background, or `None` for a solid colour or any problem.
 pub fn wallpaper_thumbnail() -> Option<Vec<u8>> {
-    let path = wallpaper_path()?;
-    let meta = std::fs::metadata(&path).ok()?;
-    if meta.len() > 64 * 1024 * 1024 {
-        return None;
-    }
-    let bytes = std::fs::read(&path).ok()?;
-    make_thumbnail(&bytes)
+    wallpaper_paths().into_iter().find_map(|path| {
+        let meta = std::fs::metadata(&path).ok().filter(|m| m.is_file())?;
+        if meta.len() > 64 * 1024 * 1024 {
+            return None;
+        }
+        let t = make_thumbnail(&std::fs::read(&path).ok()?);
+        if t.is_none() {
+            tracing::info!(path = %path.display(), "could not read the wallpaper; trying the next copy");
+        }
+        t
+    })
 }
 
 pub fn make_thumbnail(image_bytes: &[u8]) -> Option<Vec<u8>> {
