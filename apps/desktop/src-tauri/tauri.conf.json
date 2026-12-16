@@ -29,9 +29,9 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "publisher": "Uranium Remote",
+    "publisher": "Engr. Arward Daren Nebrea",
     "shortDescription": "Private Windows remote support",
-    "copyright": "Copyright 2026 Uranium Remote",
+    "copyright": "Copyright © 2026 Engr. Arward Daren Nebrea",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -43,6 +43,10 @@
       "webviewInstallMode": { "type": "downloadBootstrapper" },
       "nsis": {
         "installMode": "currentUser"
+      },
+      "signCommand": {
+        "cmd": "powershell",
+        "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/sign-windows.ps1", "-Path", "%1"]
       }
     }
   }

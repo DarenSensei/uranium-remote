@@ -26,3 +26,6 @@ Thumbs.db
 # TypeScript build info
 *.tsbuildinfo
 
+
+# Code-signing output (public .cer is generated per PC; private key stays in the Windows store)
+/signing/
